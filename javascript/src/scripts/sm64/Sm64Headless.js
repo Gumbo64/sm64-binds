@@ -9,7 +9,7 @@
 
 import { GamePad } from "./GamePad.js";
 import { GameState } from "./GameState.js";
-import { PortableTranslator, BUILD_HEADLESS, portableInfo, wasmCodeId } from "./portable.js";
+import { PortableTranslator, BUILD_HEADLESS, BUILD_HEADLESS_JP, buildVersion, portableInfo, wasmCodeId } from "./portable.js";
 
 // Offsets into `struct GameState` (GameState.js): the fields events are read from.
 const GS_NUM_STARS = 0;
@@ -28,27 +28,40 @@ const WASI = () => ({
 });
 
 export class Sm64HeadlessEngine {
-    constructor(module, translator, codeId) {
+    constructor(module, translator, codeId, build = BUILD_HEADLESS) {
         this.module = module;
         this.translator = translator;
         this.codeId = codeId;
+        /** The translator's number for this build (portable.js). */
+        this.build = build;
+        /** The game version: 'us' or 'jp'. */
+        this.version = buildVersion(build);
         this._boot();
     }
 
     /**
-     * `wasm`: the headless build's bytes (the ROM-decrypted, unzipped WASM).
-     * Compiling is the slow part; `restart()` makes a fresh game from the
-     * compiled module.
+     * `wasm`: the headless build's bytes (the ROM-decrypted, unzipped WASM) of
+     * either game version, which is told by its code. Compiling is the slow
+     * part; `restart()` makes a fresh game from the compiled module. A
+     * compiled `WebAssembly.Module` is taken to be the US build unless
+     * `version` says otherwise.
      */
-    static async create(wasm) {
+    static async create(wasm, version = "us") {
         const bytes = wasm instanceof WebAssembly.Module ? null : wasm;
         const module = bytes ? await WebAssembly.compile(bytes) : wasm;
         const translator = await PortableTranslator.load();
-        const codeId = bytes ? await wasmCodeId(bytes) : translator.buildId(BUILD_HEADLESS);
-        if (codeId !== translator.buildId(BUILD_HEADLESS)) {
-            throw new Error(`this headless build (${codeId}) is not the one the translator is for (${translator.buildId(BUILD_HEADLESS)})`);
+        const builds = [BUILD_HEADLESS, BUILD_HEADLESS_JP];
+        const codeId = bytes ? await wasmCodeId(bytes) : translator.buildId(version === "jp" ? BUILD_HEADLESS_JP : BUILD_HEADLESS);
+        const build = builds.find((b) => translator.buildId(b) === codeId);
+        if (build === undefined) {
+            throw new Error(`this headless build (${codeId}) is not one the translator is for (${builds.map((b) => translator.buildId(b)).join(", ")})`);
         }
-        return new Sm64HeadlessEngine(module, translator, codeId);
+        return new Sm64HeadlessEngine(module, translator, codeId, build);
+    }
+
+    /** Which version of the game this is: 'us' or 'jp'. */
+    get_version() {
+        return this.version;
     }
 
     _boot() {
@@ -98,19 +111,19 @@ export class Sm64HeadlessEngine {
 
     /** The game's state as a portable state. Throws where there is none (the intro's Mario head). */
     export_portable_state() {
-        return this.translator.exportState(this.memory.buffer, BUILD_HEADLESS);
+        return this.translator.exportState(this.memory.buffer, this.build);
     }
 
     /** Makes this game the one a portable state (from either build) was exported from. */
     load_portable_state(bytes) {
         const t = this.translator;
         const info = portableInfo(bytes);
-        const r = t.loadState(bytes, this.memory.buffer, BUILD_HEADLESS, (n) => this.x.malloc(n));
+        const r = t.loadState(bytes, this.memory.buffer, this.build, (n) => this.x.malloc(n));
         const mem = new Uint8Array(this.memory.buffer); // after malloc: it may have grown the memory
         for (const p of r.patches) mem.set(p.bytes, p.addr);
         for (const a of r.stale) this.x.free?.(a);
         // The render walk's cache holds nodes of the old state: invalidate it.
-        const c = t.constants(BUILD_HEADLESS);
+        const c = t.constants(this.build);
         const dv = new DataView(this.memory.buffer);
         dv.setUint32(c.geoCacheGeneration, (dv.getUint32(c.geoCacheGeneration, true) + 1) >>> 0, true);
         dv.setUint32(c.geoCacheCount, 0, true);

@@ -202,20 +202,22 @@ test('a backwards seek far from any state goes through the worker too', async ()
 // --- the headless game itself, with the ROM ---
 
 const rom = [process.env.SM64_ROM, new URL('../../baserom.us.z64', import.meta.url).pathname].find((f) => f && fs.existsSync(f));
-const payload = new URL('../../rust/pkg/sm64_headless.us.wasm.zip.xor', import.meta.url).pathname;
+const payload = new URL('../src/scripts/sm64/pkg/sm64_headless.us.wasm.zip.xor.png', import.meta.url).pathname;
 const movie = new URL('../../tas/tasvideos-7310M-120star.m64', import.meta.url).pathname;
 const have = !!rom && fs.existsSync(payload) && fs.existsSync(movie);
 
-test('the headless game runs in JavaScript, and its portable state round-trips', { skip: !have && 'needs the ROM (SM64_ROM or ../baserom.us.z64)' }, async () => {
+/** Plays the movie on a headless game of `version`, checks its build and that its portable state round-trips. */
+async function roundTrip(romPath, payloadPath, version, sha1) {
   const { decodeHeadlessWasm } = await import('../src/scripts/headlessDecode.js');
   const { Sm64HeadlessEngine } = await import('../src/scripts/sm64/Sm64Headless.js');
   const { parseReplay } = await import('../src/replay/m64.js');
-  const wasm = await decodeHeadlessWasm(fs.readFileSync(payload), fs.readFileSync(rom));
+  const wasm = await decodeHeadlessWasm(fs.readFileSync(payloadPath), fs.readFileSync(romPath));
   // Consensus: the build must not change.
-  assert.equal(crypto.createHash('sha1').update(Buffer.from(wasm)).digest('hex'), 'a6a197b5ec48fa11725d009eed4af37fbacd00c0');
+  assert.equal(crypto.createHash('sha1').update(Buffer.from(wasm)).digest('hex'), sha1);
   const { pads } = parseReplay(fs.readFileSync(movie));
   const flat = flattenPads(pads);
   const e = await Sm64HeadlessEngine.create(wasm);
+  assert.equal(e.get_version(), version);
   const run = (g, from, to) => { for (let i = from; i < to; i++) g.step_flat(flat, i); };
   const snap = (g) => JSON.stringify([g.get_game_state().toString(), g.mario_action()]);
   run(e, 0, 3000);
@@ -224,7 +226,8 @@ test('the headless game runs in JavaScript, and its portable state round-trips',
   run(e, 3000, 3200);
   const want = snap(e);
   // A fresh game that loads the state plays on identically.
-  const f = await Sm64HeadlessEngine.create(e.module);
+  const f = await Sm64HeadlessEngine.create(e.module, version);
+  assert.equal(f.get_version(), version);
   f.load_portable_state(state);
   run(f, 3000, 3200);
   assert.equal(snap(f), want);
@@ -233,4 +236,31 @@ test('the headless game runs in JavaScript, and its portable state round-trips',
   run(e, 0, 3200);
   assert.equal(snap(e), want);
   assert.deepEqual(e.progress().length, 3);
+  return e;
+}
+
+test('the headless game runs in JavaScript, and its portable state round-trips', { skip: !have && 'needs the ROM (SM64_ROM or ../baserom.us.z64)' }, async () => {
+  await roundTrip(rom, payload, 'us', 'a6a197b5ec48fa11725d009eed4af37fbacd00c0');
+});
+
+const romJp = [process.env.SM64_ROM_JP, new URL('../../baserom.jp.z64', import.meta.url).pathname].find((f) => f && fs.existsSync(f));
+const payloadJp = new URL('../src/scripts/sm64/pkg/sm64_headless.jp.wasm.zip.xor.png', import.meta.url).pathname;
+const haveJp = !!romJp && fs.existsSync(payloadJp) && fs.existsSync(movie);
+
+test('the JP headless game runs too, and its portable state round-trips', { skip: !haveJp && 'needs the JP ROM (SM64_ROM_JP or ../baserom.jp.z64)' }, async () => {
+  const jp = await roundTrip(romJp, payloadJp, 'jp', 'bd864cf81255de2202b20706eb13b1248ad83574');
+  if (!have) return;
+  // The same movie gives another game on the US build.
+  const { decodeHeadlessWasm } = await import('../src/scripts/headlessDecode.js');
+  const { Sm64HeadlessEngine } = await import('../src/scripts/sm64/Sm64Headless.js');
+  const us = await Sm64HeadlessEngine.create(await decodeHeadlessWasm(fs.readFileSync(payload), fs.readFileSync(rom)));
+  const state = jp.export_portable_state();
+  assert.throws(() => us.load_portable_state(state), /jp game/);
+});
+
+test('detectRomVersion tells the ROMs apart', async () => {
+  const { detectRomVersion } = await import('../src/scripts/romVersion.js');
+  assert.equal(await detectRomVersion(new Uint8Array(16)), null);
+  if (rom) assert.equal(await detectRomVersion(fs.readFileSync(rom)), 'us');
+  if (romJp) assert.equal(await detectRomVersion(fs.readFileSync(romJp)), 'jp');
 });

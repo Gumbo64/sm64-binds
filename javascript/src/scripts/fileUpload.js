@@ -1,7 +1,12 @@
 import sm64_ZIP_XOR from './sm64/pkg/sm64.us.wasm.zip.xor.png';
+import sm64_ZIP_XOR_JP from './sm64/pkg/sm64.jp.wasm.zip.xor.png';
 import JSZip from 'jszip';
 
 import { xorBytes } from './xor.js';
+import { detectRomVersion } from './romVersion.js';
+
+// The rendering build's payload of each game version (XOR'd against its ROM).
+const VISUAL_XOR = { us: sm64_ZIP_XOR, jp: sm64_ZIP_XOR_JP };
 
 // Function to unzip and return the file bytes
 async function unzipBytes(zipBytes) {
@@ -24,27 +29,43 @@ async function calculateFileHash(arrayBuffer) {
     return hashHex;
 };
 
+/**
+ * Stores the ROM (the US or the Japanese 1.0 one) as the package's current
+ * ROM, and makes the rendering build of its version from it. Returns its
+ * version ('us' | 'jp'; another file is treated as US, as before JP support).
+ */
 async function storeROM(romArrayBuffer) {
     const romBuffer = new Uint8Array(romArrayBuffer);
     await storeFile("ROM", romBuffer);
-    await deleteFile("sm64_headless.us.wasm"); // decrypted with the old ROM; headlessWasm.js makes it again when needed
-    await updateWASMs();
+    // Decrypted with the old ROM; headlessWasm.js makes them again when needed.
+    await deleteFile("sm64_headless.us.wasm");
+    await deleteFile("sm64_headless.jp.wasm");
+    return await updateWASMs();
 }
 
 async function getROM() {
     return await getFile("ROM");
 }
+
+/** The version of the stored ROM: 'us' or 'jp' (US for any other file). */
+async function getRomVersion() {
+    return (await detectRomVersion(await getROM())) ?? 'us';
+}
+
+/** The rendering build of the stored ROM's version (made by updateWASMs). */
 async function getSM64WASM() {
-    return await getFile("sm64.us.wasm");
+    return await getFile(`sm64.${await getRomVersion()}.wasm`);
 }
 
 async function isRomCached() {
     const request = await getROM();
     return request !== undefined;
 }
+/** Makes the rendering build of the stored ROM's version; returns the version. */
 async function updateWASMs() {
-    await xorForWASMSingle(sm64_ZIP_XOR, "sm64.us.wasm");
-    // await xorForWASMSingle(sm64_HEADLESSXOR, "sm64_headless.us.wasm");
+    const version = await getRomVersion();
+    await xorForWASMSingle(VISUAL_XOR[version], `sm64.${version}.wasm`);
+    return version;
 }
 
 async function xorForWASMSingle(wasmXOR, filename) {
@@ -146,4 +167,4 @@ async function openDatabase() {
 }
 
 
-export {calculateFileHash, storeROM, updateWASMs, isRomCached, getROM, getSM64WASM, getFile, storeFile, unzipBytes};
+export {calculateFileHash, storeROM, updateWASMs, isRomCached, getROM, getRomVersion, getSM64WASM, getFile, storeFile, unzipBytes};

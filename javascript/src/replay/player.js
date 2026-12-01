@@ -111,6 +111,14 @@ export class Player {
     this.exporting = false; // exporter.js is stepping the game; tick() stays out of it
   }
 
+  /**
+   * The game version the player runs ('us' | 'jp': the stored ROM's), once
+   * `attach` has made the emulator; null before.
+   */
+  get_version() {
+    return this.engine?.get_version?.() ?? null;
+  }
+
   /** Creates the emulator on a fresh canvas inside `container`. */
   async attach(container) {
     const canvas = document.createElement('canvas');

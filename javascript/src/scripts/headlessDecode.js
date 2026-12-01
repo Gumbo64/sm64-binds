@@ -3,7 +3,7 @@
 import JSZip from 'jszip';
 import { xorBytes } from './xor.js';
 
-/** `xored`: the contents of sm64_headless.us.wasm.zip.xor; `rom`: the ROM. Returns the WASM as an ArrayBuffer. */
+/** `xored`: the contents of sm64_headless.<version>.wasm.zip.xor; `rom`: that version's ROM. Returns the WASM as an ArrayBuffer. */
 export async function decodeHeadlessWasm(xored, rom) {
     const zipBytes = xorBytes(new Uint8Array(xored), new Uint8Array(rom));
     let zip;

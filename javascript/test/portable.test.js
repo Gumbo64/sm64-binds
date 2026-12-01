@@ -9,7 +9,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { PortableTranslator, portableInfo, BUILD_HEADLESS, BUILD_VISUAL } from '../src/scripts/sm64/portable.js';
+import { PortableTranslator, portableInfo, BUILD_HEADLESS, BUILD_VISUAL, BUILD_HEADLESS_JP, BUILD_VISUAL_JP } from '../src/scripts/sm64/portable.js';
 
 test('the translator knows both builds', async () => {
   const t = await PortableTranslator.load();
@@ -21,6 +21,18 @@ test('the translator knows both builds', async () => {
   assert.match(t.buildId(BUILD_HEADLESS), /^[0-9a-f]{40}$/);
   assert.match(t.buildId(BUILD_VISUAL), /^[0-9a-f]{40}$/);
   assert.notEqual(t.buildId(BUILD_HEADLESS), t.buildId(BUILD_VISUAL));
+});
+
+test('the translator knows the JP builds too', async () => {
+  const t = await PortableTranslator.load();
+  const ids = [BUILD_HEADLESS, BUILD_VISUAL, BUILD_HEADLESS_JP, BUILD_VISUAL_JP].map((b) => t.buildId(b));
+  for (const id of ids) assert.match(id, /^[0-9a-f]{40}$/);
+  assert.equal(new Set(ids).size, 4);
+  const h = t.constants(BUILD_HEADLESS_JP);
+  const v = t.constants(BUILD_VISUAL_JP);
+  assert.ok(h.gm > 0x10000 && v.gm > 0x10000 && h.gm !== v.gm);
+  // The US builds' constants are what they were (the JP ones are their own).
+  assert.notEqual(t.constants(BUILD_VISUAL).textureCache, v.textureCache);
 });
 
 test('portableInfo refuses what is not a portable state', () => {

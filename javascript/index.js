@@ -1,7 +1,7 @@
 import FileUpload from "./src/components/FileUpload";
 import { GameConfig } from "./src/scripts/sm64/configs";
 import { Sm64VisualEngine, GamepadButtons, GamePad, GameState } from "./src/scripts/sm64/Sm64Game";
-import { getROM, calculateFileHash, isRomCached, storeROM, updateWASMs } from "./src/scripts/fileUpload";
+import { getROM, getRomVersion, calculateFileHash, isRomCached, storeROM, updateWASMs } from "./src/scripts/fileUpload";
 
 // for playback
 const MIN_SPEED = 2;
@@ -230,3 +230,8 @@ export { sm64_record, sm64_evaluate, sm64_playback, sm64_test, GameConfig, GameP
 // an app needs from src/ has to be re-exported here.
 export { Sm64HeadlessEngine } from "./src/scripts/sm64/Sm64Headless";
 export { Sm64VisualEngine, calculateFileHash, isRomCached, storeROM, updateWASMs };
+
+// The game versions (US and Japanese 1.0): detectRomVersion(romBytes) is
+// 'us' | 'jp' | null (async), getRomVersion() the stored ROM's version.
+export { getRomVersion };
+export { detectRomVersion, ROM_SHA1, ROM_VERSIONS } from "./src/scripts/romVersion.js";

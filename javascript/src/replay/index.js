@@ -16,3 +16,4 @@ export { parseReplay, hasMupenHeader, formatTime, FPS } from './m64.js';
 export { normalizeRegions, regionAt } from './regions.js';
 export { RESOLUTIONS, loadResolution, saveResolution } from './resolution.js';
 export { BUTTONS, courseName } from './sm64.js';
+export { detectRomVersion, ROM_SHA1, ROM_VERSIONS } from '../scripts/romVersion.js';

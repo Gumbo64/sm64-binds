@@ -3,8 +3,21 @@
 Mario 64 binds with graphics for the browser. [sm64-binds](https://github.com/Gumbo64/sm64-binds)
 
 To avoid shipping copyrighted ROM data, the WASM module is distributed XOR'd
-against a US `.z64` ROM and recombined in the browser at runtime. The ROM is
-required: a US `z64` copy, exactly 8.00 MB.
+against its ROM and recombined in the browser at runtime. The ROM is required,
+as a `z64` copy (8.00 MB) of the US release (SHA-1
+`9bef1128717f958171a4afac3ed78ee2bb4e86ce`) or the Japanese 1.0 release
+(SHA-1 `8a20a5c83d6ceb0f0506cfc9fa20d8f438cafe51`). Each runs its own build of
+the game, chosen from the ROM:
+
+```js
+import { detectRomVersion, storeROM, getRomVersion } from "sm64-binds-frontend";
+
+await detectRomVersion(romBytes);   // 'us' | 'jp' | null (async: SHA-1)
+await storeROM(romBytes);           // stores it, makes its build; returns 'us' | 'jp'
+await getRomVersion();              // the stored ROM's version
+engine.get_version();               // Sm64VisualEngine / Sm64HeadlessEngine: 'us' | 'jp'
+player.get_version();               // the replay Player, once attached
+```
 
 ## Install
 

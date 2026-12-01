@@ -45,7 +45,7 @@ window.vRecord = function (flat) {
     window.vStep(flat.slice(i, i + 3));
     let d = '';
     try {
-      d = toB64(new Uint8Array(window.engine.translator.digestState(window.engine.memory.buffer, 1).buffer));
+      d = toB64(new Uint8Array(window.engine.translator.digestState(window.engine.memory.buffer, window.engine.build).buffer));
     } catch (e) {
       d = '';
     }

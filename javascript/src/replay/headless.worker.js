@@ -29,7 +29,7 @@ function post(msg, transfer = []) {
 async function init() {
   engine = await Sm64HeadlessEngine.create(await getHeadlessWASM());
   at = 0;
-  post({ type: 'ready', codeId: engine.codeId });
+  post({ type: 'ready', codeId: engine.codeId, version: engine.get_version() });
 }
 
 /**

@@ -1,9 +1,15 @@
-import { getSM64WASM } from "../fileUpload.js"
-import SM64_LIB from "./pkg/sm64.us.js"
+import { getSM64WASM, getRomVersion } from "../fileUpload.js"
 
 import { GamePad, GamepadButtons } from "./GamePad.js"
 import { GameState } from "./GameState.js"
-import { PortableTranslator, BUILD_VISUAL, portableInfo, wasmCodeId } from "./portable.js"
+import { PortableTranslator, visualBuild, portableInfo, wasmCodeId } from "./portable.js"
+
+// The emscripten glue of each version's rendering build (they differ in the
+// addresses of their inline JS). Imported when a game of that version is made.
+async function loadGlue(version) {
+    const glue = version === "jp" ? await import("./pkg/sm64.jp.js") : await import("./pkg/sm64.us.js");
+    return glue.default;
+}
 
 export { wasmCodeId }
 
@@ -28,15 +34,25 @@ const PAGE = 4096;
 const RAW_HEADER = 44;
 
 class Sm64VisualEngine {
-    constructor(game, memory, wasm = null, translator = null, codeId = null) {
+    constructor(game, memory, wasm = null, translator = null, codeId = null, version = "us") {
         this.game = game;
         this.memory = memory
         this.wasm = wasm;
         this.translator = translator;
         this.codeId = codeId;
+        /** The game version: 'us' or 'jp' (the stored ROM's). */
+        this.version = version;
+        /** The translator's number for this build (portable.js). */
+        this.build = visualBuild(version);
     }
 
+    /**
+     * A game of the stored ROM's version (storeROM: the US or the Japanese 1.0
+     * ROM), drawing on `canvas`.
+     */
     static async create(canvas) {
+        const version = await getRomVersion();
+        const SM64_LIB = await loadGlue(version);
         let memory = new WebAssembly.Memory({
             initial: 10000,
             maximum: 10000,
@@ -59,7 +75,7 @@ class Sm64VisualEngine {
         } catch (e) {
             console.warn("sm64: portable states are unavailable:", e);
         }
-        const engine = new Sm64VisualEngine(game, memory, wasm, translator, codeId);
+        const engine = new Sm64VisualEngine(game, memory, wasm, translator, codeId, version);
         // The game as booted: a portable state is loaded into this (see load_portable_state).
         try {
             if (translator) engine._bootState = engine.save_state();
@@ -67,6 +83,11 @@ class Sm64VisualEngine {
             console.warn("sm64: no boot snapshot:", e);
         }
         return engine;
+    }
+
+    /** Which version of the game this is: 'us' or 'jp'. */
+    get_version() {
+        return this.version;
     }
 
     mem_view(pointer, length) {
@@ -99,15 +120,15 @@ class Sm64VisualEngine {
 
     _translator() {
         if (this.translator === null) throw new Error("portable states are unavailable (the translator did not load)");
-        if (this.codeId !== this.translator.buildId(BUILD_VISUAL)) {
-            throw new Error(`this game build (${this.codeId}) is not the one the translator is for (${this.translator.buildId(BUILD_VISUAL)})`);
+        if (this.codeId !== this.translator.buildId(this.build)) {
+            throw new Error(`this game build (${this.codeId}) is not the one the translator is for (${this.translator.buildId(this.build)})`);
         }
         return this.translator;
     }
 
     /** Whether this engine can make and load portable states. */
     get portable_supported() {
-        return this.translator !== null && this.codeId === this.translator.buildId(BUILD_VISUAL);
+        return this.translator !== null && this.codeId === this.translator.buildId(this.build);
     }
 
     /**
@@ -125,8 +146,8 @@ class Sm64VisualEngine {
      */
     save_state() {
         const t = this._translator();
-        const c = t.constants(BUILD_VISUAL);
-        const end = t.memoryLength(this.memory.buffer, BUILD_VISUAL);
+        const c = t.constants(this.build);
+        const end = t.memoryLength(this.memory.buffer, this.build);
         const stackLen = 0x10000;
         const out = new Uint8Array(RAW_HEADER + stackLen + (end - c.dataStart));
         const dv = new DataView(out.buffer);
@@ -181,7 +202,7 @@ class Sm64VisualEngine {
     /** Loads a snapshot made by [`save_state`] of this build (or by [`save_state_delta`], with its `base`). */
     load_state(bytes, base = null) {
         const t = this._translator();
-        const c = t.constants(BUILD_VISUAL);
+        const c = t.constants(this.build);
         const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
         if (bytes.length < RAW_HEADER || String.fromCharCode(...bytes.subarray(0, 8)) !== RAW_MAGIC) {
             throw new Error("not a rendering build save state");
@@ -221,7 +242,7 @@ class Sm64VisualEngine {
      * form (in the intro while the Mario head runs).
      */
     export_portable_state() {
-        return this._translator().exportState(this.memory.buffer, BUILD_VISUAL);
+        return this._translator().exportState(this.memory.buffer, this.build);
     }
 
     /**
@@ -238,7 +259,7 @@ class Sm64VisualEngine {
         // Restoring the boot snapshot is a plain copy of this game's own memory.
         if (this._bootState) this.load_state(this._bootState);
         const exports = this.wasm.exports;
-        const r = t.loadState(bytes, this.memory.buffer, BUILD_VISUAL, (n) => exports.malloc(n));
+        const r = t.loadState(bytes, this.memory.buffer, this.build, (n) => exports.malloc(n));
         const mem = new Uint8Array(this.memory.buffer);
         for (const p of r.patches) mem.set(p.bytes, p.addr);
         // The pool the display lists came from lost its list of blocks.
@@ -252,7 +273,7 @@ class Sm64VisualEngine {
     // over: its nodes keep their GL texture ids (a node is reused as it is
     // needed again), only the lookup table and the number in use reset.
     _reset_renderer_caches() {
-        const c = this.translator.constants(BUILD_VISUAL);
+        const c = this.translator.constants(this.build);
         const mem = new Uint8Array(this.memory.buffer);
         mem.fill(0, c.textureCache, c.textureCache + 4096);
         mem.fill(0, c.textureCache + c.textureCacheSize - 4, c.textureCache + c.textureCacheSize);

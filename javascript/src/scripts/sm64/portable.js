@@ -10,8 +10,28 @@
 
 import { PORTABLE_WASM_BASE64 } from "./pkg/portable_wasm.js";
 
+// The builds, as the translator numbers them: the headless and the rendering
+// build of the US game, then of the Japanese 1.0 game. A state loads into
+// either build of its own game version.
 export const BUILD_HEADLESS = 0;
 export const BUILD_VISUAL = 1;
+export const BUILD_HEADLESS_JP = 2;
+export const BUILD_VISUAL_JP = 3;
+
+/** The headless build of game version `version` ('us' | 'jp'). */
+export function headlessBuild(version) {
+    return version === 'jp' ? BUILD_HEADLESS_JP : BUILD_HEADLESS;
+}
+
+/** The rendering build of game version `version` ('us' | 'jp'). */
+export function visualBuild(version) {
+    return version === 'jp' ? BUILD_VISUAL_JP : BUILD_VISUAL;
+}
+
+/** The game version ('us' | 'jp') of a build. */
+export function buildVersion(build) {
+    return build >= BUILD_HEADLESS_JP ? 'jp' : 'us';
+}
 
 const MAGIC = "SM64PORT";
 
@@ -58,16 +78,17 @@ export class PortableTranslator {
     }
 
     /** The build's constants: the allocator state's address (`gm`), where its
-     *  constant data ends (`dataStart`), and the rendering build's texture cache. */
+     *  constant data ends (`dataStart`), the rendering build's texture cache and
+     *  the headless build's render walk cache (of the build's game version). */
     constants(build) {
         const x = this.x;
         return {
             gm: x.p_const(0, build),
             dataStart: x.p_const(1, build),
-            textureCache: x.p_const(2, 1),
-            textureCacheSize: x.p_const(3, 1),
-            geoCacheGeneration: x.p_const(4, 0),
-            geoCacheCount: x.p_const(5, 0),
+            textureCache: x.p_const(2, build),
+            textureCacheSize: x.p_const(3, build),
+            geoCacheGeneration: x.p_const(4, build),
+            geoCacheCount: x.p_const(5, build),
         };
     }
 
@@ -158,9 +179,12 @@ export function portableInfo(bytes) {
     if (bytes.length < 48 || String.fromCharCode(...bytes.subarray(0, 8)) !== MAGIC) {
         throw new Error("not a portable sm64 state");
     }
+    const build = dv.getUint32(12, true);
     return {
         version: dv.getUint32(8, true),
-        source: dv.getUint32(12, true) === 0 ? "headless" : "visual",
+        source: build % 2 === 0 ? "headless" : "visual",
+        // The game version the state is of: 'us' or 'jp'.
+        gameVersion: buildVersion(build),
         buildId: Array.from(bytes.subarray(16, 36), (b) => b.toString(16).padStart(2, "0")).join(""),
         variables: dv.getUint32(40, true),
         blocks: dv.getUint32(44, true),
