@@ -12,6 +12,12 @@
 //   env -u DISPLAY node portable_check.mjs rewind <rom> <movie.m64> <K> <frame>...
 //       what the viewer's seeking does: play to each frame, export a portable state, play K
 //       frames, load the state back into the same engine, play K frames again and compare
+//   env -u DISPLAY node portable_check.mjs seek <rom> <movie.m64> <from> <to>
+//       the viewer's seek: the headless build plays to <from> and exports a portable state,
+//       a fresh rendering build loads it and plays on to <to>, checking every frame (a trap
+//       ends the run with a nonzero exit). With 2016M, 3000 and 4500 reach the sign the JP
+//       game touches at 4396, which trapped while numbers in object fields were translated
+//       as pointers (docs/portable-state.md).
 //
 // `portable_check compare <dir> <K>` (Rust) then prints the table. The rom is copied
 // to public/rom.z64 for the page.
@@ -174,6 +180,34 @@ try {
       await shot(b, `b_${f}.png`);
       await b.close();
       console.log(`render at ${f}: headless load ${JSON.stringify(info)}`);
+    }
+  } else if (mode === 'seek') {
+    const [from, to] = rest.map(Number);
+    const page = await open();
+    let crashed = false;
+    page.on('crash', () => { crashed = true; });
+    await page.evaluate(() => window.hInit());
+    for (let at = 0; at < from; at += 2000) await page.evaluate((fl) => window.hStep(fl), slice(at, Math.min(2000, from - at)));
+    const info = await page.evaluate((x) => window.vLoad(x), await page.evaluate(() => window.hExport()));
+    console.log(`seek to ${from}: loaded ${JSON.stringify(info)}`);
+    let failed = null;
+    for (let at = from; at < to && !failed; at += 250) {
+      const n = Math.min(250, to - at);
+      failed = await Promise.race([
+        page.evaluate(([fl, start]) => {
+          for (let i = 0; i < fl.length; i += 3) {
+            try { window.vStep(fl.slice(i, i + 3)); } catch (e) { return `frame ${start + i / 3}: ${String(e).split('\n')[0]}`; }
+          }
+          return null;
+        }, [slice(at, n), at]),
+        new Promise((res) => page.once('crash', () => res(`the page crashed between frames ${at} and ${at + n}`))),
+      ]);
+    }
+    if (failed || crashed) {
+      console.log(`seek ${from} -> ${to}: FAILED: ${failed || 'the page crashed'}`);
+      process.exitCode = 1;
+    } else {
+      console.log(`seek ${from} -> ${to}: played every frame`);
     }
   } else {
     console.log('usage: see the header of this file');
