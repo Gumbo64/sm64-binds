@@ -24,7 +24,8 @@ mod tables_jp;
 mod walk;
 
 pub use walk::{
-    Buf, Build, Walked, display_list_blocks, game_blocks, heap_chunks, unsupported, walk,
+    Buf, Build, SlotUse, Walked, display_list_blocks, game_blocks, heap_chunks, object_slot_use,
+    unsupported, walk,
 };
 
 const MAGIC: &[u8; 8] = b"SM64PORT";

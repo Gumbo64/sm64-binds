@@ -31,11 +31,17 @@ pub struct Tables {
     pub named: &'static [(&'static str, u32, u16)],
     pub node_types: &'static [(u16, &'static str)],
     pub pointer_slots: u128,
+    /// Object field slots that only ever hold pointers.
+    pub always_pointer_slots: u128,
+    /// Every behavior script: (headless address, shared slots its code uses
+    /// as pointers, shared slots it uses as numbers, name), by address.
+    pub bhv_slots: &'static [(u32, u128, u128, &'static str)],
     pub(super) runs_by_visual: OnceLock<Vec<(u32, u32, u32)>>,
     pub(super) fn_maps: OnceLock<(HashMap<u32, u32>, HashMap<u32, u32>)>,
     pub(super) pointee: OnceLock<Vec<Option<(u32, u16)>>>,
     pub(super) only_words: OnceLock<Vec<bool>>,
     pub(super) object_layout: OnceLock<Option<u16>>,
+    pub(super) object_pool: OnceLock<Option<(u32, u32, u32)>>,
 }
 
 macro_rules! tables_of {
@@ -55,11 +61,14 @@ macro_rules! tables_of {
             named: $t::NAMED,
             node_types: $t::NODE_TYPES,
             pointer_slots: $t::POINTER_SLOTS,
+            always_pointer_slots: $t::ALWAYS_POINTER_SLOTS,
+            bhv_slots: $t::BHV_SLOTS,
             runs_by_visual: OnceLock::new(),
             fn_maps: OnceLock::new(),
             pointee: OnceLock::new(),
             only_words: OnceLock::new(),
             object_layout: OnceLock::new(),
+            object_pool: OnceLock::new(),
         }
     };
 }

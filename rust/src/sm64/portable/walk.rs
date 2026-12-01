@@ -263,8 +263,62 @@ fn object_layout(t: &Tables) -> Option<u16> {
 
 /// `struct Object`'s first rawData slot, from include/object_fields.h.
 const OBJ_RAW: u32 = 0x88;
+/// How many rawData slots an object has.
+const OBJ_SLOTS: u32 = 0x50;
+/// `struct Object::behavior`: the address of the object's behavior script.
+const OBJ_BEHAVIOR: u32 = 0x20C;
 /// `struct Object::bhvStack` (uintptr_t[8]).
 const OBJ_BHV_STACK: u32 = 0x1D4;
+
+/// `gObjectPool` as (headless address, size of an object, number of objects).
+fn object_pool(t: &Tables) -> Option<(u32, u32, u32)> {
+    *t.object_pool.get_or_init(|| {
+        let v = t.vars.iter().find(|v| v.0.ends_with(":gObjectPool"))?;
+        let size = named_by(t, "Object")?.0;
+        Some((v.1, size, v.3 / size))
+    })
+}
+
+/// What an object field slot holds, as far as the declared types of the
+/// fields in it and the object's behavior say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlotUse {
+    /// Only numbers are declared in the slot, or the behavior's code only
+    /// uses it for numbers: never a pointer.
+    Number,
+    /// Only pointers are declared in the slot, or the behavior's code only
+    /// uses it for pointers.
+    Pointer,
+    /// The slot holds a pointer in some fields and a number in others, and
+    /// the behavior's code uses it as both (or as neither, or the behavior is
+    /// unknown): a pointer only if it is exactly the start of something a
+    /// pointer can point to (see `strict_target` in walk.rs).
+    Unknown,
+}
+
+/// What `slot` of an object whose behavior script is at headless address
+/// `behavior` holds (see [`SlotUse`] and `docs/portable-state.md`).
+pub fn object_slot_use(t: &Tables, behavior: Option<u32>, slot: u32) -> SlotUse {
+    let bit = 1u128 << slot;
+    if t.pointer_slots & bit == 0 {
+        return SlotUse::Number;
+    }
+    if t.always_pointer_slots & bit != 0 {
+        return SlotUse::Pointer;
+    }
+    let Some(b) = behavior else {
+        return SlotUse::Unknown;
+    };
+    let Ok(i) = t.bhv_slots.binary_search_by_key(&b, |e| e.0) else {
+        return SlotUse::Unknown;
+    };
+    let (_, ptr, num, _) = t.bhv_slots[i];
+    match (ptr & bit != 0, num & bit != 0) {
+        (true, false) => SlotUse::Pointer,
+        (false, true) => SlotUse::Number,
+        _ => SlotUse::Unknown,
+    }
+}
 
 fn pool_layout(t: &Tables) -> Option<u16> {
     named_by(t, "AllocOnlyPool").map(|x| x.1)
@@ -548,7 +602,7 @@ impl<'a> Walk<'a> {
             }
             let tgt = match k {
                 K::Ptr(_) => self.classify(v),
-                _ => self.word_target(v, self.rodata_slot(obj, l, o)),
+                _ => self.word_at(obj, a, v, l, o),
             };
             if let Tgt::Heap(ci, off) = tgt {
                 self.reach(ci, (slot, a - addr + roff));
@@ -600,11 +654,46 @@ impl<'a> Walk<'a> {
         if only_words(self.t, layout) {
             return true;
         }
-        Some(layout) == obj
-            && (((OBJ_RAW..OBJ_RAW + 4 * 128).contains(&off)
-                && (self.t.pointer_slots >> ((off - OBJ_RAW) / 4)) & 1 != 0)
-                // bhvStack: addresses inside behavior scripts
-                || (OBJ_BHV_STACK..OBJ_BHV_STACK + 32).contains(&off))
+        // bhvStack: addresses inside behavior scripts
+        Some(layout) == obj && (OBJ_BHV_STACK..OBJ_BHV_STACK + 32).contains(&off)
+    }
+
+    /// What the word `v` at `a` (offset `off` in `layout`) points to, if it
+    /// is a pointer. An object's field slots go by [`object_slot_use`]: a
+    /// number that happens to look like an address (an interaction type, an
+    /// angle, behavior params) is left as it is.
+    fn word_at(&self, obj: Option<u16>, a: u32, v: u32, layout: u16, off: u32) -> Tgt {
+        if Some(layout) == obj && (OBJ_RAW..OBJ_RAW + 4 * OBJ_SLOTS).contains(&off) {
+            let base = a - off;
+            let behavior =
+                rd(self.mem, base + OBJ_BEHAVIOR).and_then(|b| to_canonical_global(self.build, b));
+            return match object_slot_use(self.t, behavior, (off - OBJ_RAW) / 4) {
+                SlotUse::Number => Tgt::Null,
+                SlotUse::Pointer => self.word_target(v, true),
+                SlotUse::Unknown => self.strict_target(v),
+            };
+        }
+        self.word_target(v, self.rodata_slot(obj, layout, off))
+    }
+
+    /// `v` as a pointer only if it is exactly the start of an object in the
+    /// object pool, of a behavior script, or of a malloc block.
+    fn strict_target(&self, v: u32) -> Tgt {
+        match self.classify(v) {
+            Tgt::Heap(ci, 0) => Tgt::Heap(ci, 0),
+            Tgt::Global(g) => {
+                let in_pool = object_pool(self.t).is_some_and(|(pool, size, n)| {
+                    g >= pool && g < pool + size * n && (g - pool) % size == 0
+                });
+                let behavior = self.t.bhv_slots.binary_search_by_key(&g, |e| e.0).is_ok();
+                if in_pool || behavior {
+                    Tgt::Global(g)
+                } else {
+                    Tgt::Null
+                }
+            }
+            _ => Tgt::Null,
+        }
     }
 }
 
@@ -860,7 +949,7 @@ pub fn walk_unchecked(mem: &[u8], build: Build) -> Result<Walked, String> {
                         None
                     }
                 },
-                K::Word => match w.word_target(v, w.rodata_slot(obj, l, o)) {
+                K::Word => match w.word_at(obj, a, v, l, o) {
                     Tgt::Heap(ci, off) => w
                         .reached
                         .get(&ci)

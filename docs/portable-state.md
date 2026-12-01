@@ -110,6 +110,30 @@ build's own snapshot is about 13 MB.
   address of a heap block, are pointers too (the links between an allocation pool's blocks).
   A block that is not reachable is not part of the state (and none is left: all 67 blocks in
   use are reached).
+- **Object fields** (`rawData`, 80 slots) are a union: the same 4 bytes are a pointer for one
+  behavior and a number for another, and a number can look like an address (`INTERACT_TEXT`
+  is 0x800000, inside both builds' data). A slot is translated as a pointer only by the
+  declared types of the fields in it (`include/object_fields.h`) and the object's behavior
+  (`object_slot_use` in `walk.rs`):
+  1. no pointer field is declared in the slot (`POINTER_SLOTS`): a number, never translated
+     (interaction type and status, behavior params, angles, positions);
+  2. only pointer fields are declared in it (`ALWAYS_POINTER_SLOTS`, `oAnimations`): a pointer;
+  3. both: what the object's behavior uses it for (`BHV_SLOTS`). The generator
+     (`behavior_field_slots` in `maketools/gen_mupen_tables.py`) takes the behavior's
+     script, the scripts it jumps to (GOTO, CALL), and every function reachable from them
+     (native functions, what they call or name, action and handler tables, macros); a slot
+     whose fields there are all pointers is a pointer, all numbers a number;
+  4. otherwise (the behavior uses the slot both ways, or neither, or the object has no
+     known behavior) a word is a pointer only if it is exactly the start of an object in
+     the object pool, of a behavior script or of a malloc block, and a number otherwise.
+     Code that names another behavior's script spawns an object running it, so it is not
+     part of the behavior's code.
+
+  Before this rule (states written by 2.3.0 and earlier), numbers above `.data`'s start were
+  translated as pointers: a sign touched after a headless-to-rendering load trapped in
+  `mario_process_interactions`. Such states still load (the format is the same), with
+  those numbers as they were translated. Mupen states use the same rule
+  (`docs/mupen64-st.md`).
 
 ### Loading
 
