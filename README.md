@@ -4,9 +4,23 @@ Interfaces for Mario 64 in Rust, Python and JavaScript, all running the same
 WebAssembly build of [sm64-port](https://github.com/sm64-port/sm64-port) through
 a WASM runtime.
 
-To avoid shipping copyrighted ROM data, the WASM module is distributed XOR'd
-against a US `.z64` ROM. Each binding recombines it with the ROM you supply at
-runtime. The ROM is required: a US `z64` copy, exactly 8.00 MB.
+Two versions of the game are supported, each its own build of the decomp
+(`VERSION=us` and `VERSION=jp`), so each has the real physics and behaviour of
+that release:
+
+| Version | ROM (`.z64`, 8.00 MB) | SHA-1 |
+| --- | --- | --- |
+| US | Super Mario 64 (USA) | `9bef1128717f958171a4afac3ed78ee2bb4e86ce` |
+| JP | Super Mario 64 (Japan), 1.0 | `8a20a5c83d6ceb0f0506cfc9fa20d8f438cafe51` |
+
+Give any binding either ROM: it tells them apart by SHA-1 and loads the
+matching build, and `get_version()` says which one a game is (`"us"` or
+`"jp"`; `RomVersion::Us`/`RomVersion::Jp` in Rust). Any other file is refused.
+
+To avoid shipping copyrighted ROM data, the game is never distributed whole:
+each build needs its ROM to be recombined. The Python and JavaScript packages
+ship it XOR'd against the ROM; the Rust crate ships it zstd-compressed with the
+ROM as the dictionary (smaller, so both versions fit in one crate).
 
 | Binding | Package | Notes |
 | --- | --- | --- |
@@ -46,6 +60,7 @@ game.step_game(pad)?;
 let state = game.get_game_state()?;
 println!("{state}");           // numStars, position, levelNum, lives, health, ...
 println!("stars: {}", state.num_stars);
+println!("{}", game.get_version()); // "us" or "jp", from the ROM
 ```
 
 Python:
@@ -61,6 +76,18 @@ game.step_game(pad)
 
 state = game.get_game_state()
 print(state)
+print(game.get_version())  # "us" or "jp"
+```
+
+JavaScript (the browser; the replay player takes the same stored ROM):
+
+```js
+import { detectRomVersion, storeROM, Sm64VisualEngine } from 'sm64-binds-frontend';
+
+await detectRomVersion(romBytes);           // 'us' | 'jp' | null
+await storeROM(romBytes);                   // returns the version it stored
+const engine = await Sm64VisualEngine.create(canvas);
+engine.get_version();                       // 'us' | 'jp'
 ```
 
 Clone a game to branch off from the same state:
@@ -69,8 +96,9 @@ Clone a game to branch off from the same state:
 clone = generator.copy(game)
 ```
 
-Load a Mupen64 savestate (Mupen64-rr(-lua) or Mupen64Plus `.st`, US ROM)
-into a game that is in a level (Rust only; see `docs/mupen64-st.md`):
+Load a Mupen64 savestate (Mupen64-rr(-lua) or Mupen64Plus `.st`, of the US or
+the JP ROM) into a game of the same version that is in a level (Rust only; see
+`docs/mupen64-st.md`):
 
 ```rust
 let st = sm64_binds::mupen::MupenState::from_file("bob.st")?;
@@ -79,7 +107,8 @@ println!("{}", game.load_mupen_state(&st)?);
 ```
 
 Save a state in the headless build and load it in the browser's rendering build, or the
-other way round (portable states, see `docs/portable-state.md`):
+other way round (portable states, see `docs/portable-state.md`). A state loads into
+either build of its own game version, not into the other version's:
 
 ```rust
 let bytes = game.export_portable()?.to_bytes();
@@ -93,15 +122,19 @@ const snapshot = engine.save_state();              // the build's own raw snapsh
 
 ## Building the WASM
 
-With a ROM at the repo root:
+With a ROM at the repo root (`baserom.us.z64`, `baserom.jp.z64`):
 
 ```
-make sm64-build
+make sm64-build                 # the US game
+make sm64-build VERSION=jp      # the JP game
+make portable VERSION=jp        # its portable state tables (then the translator)
 ```
 
-If emscripten (`emcc`) is on `PATH` this rebuilds `sm64-port` and regenerates
-`WASM_ZIP_XOR/`. Otherwise it recombines the existing payloads with your ROM,
-which is enough to run every binding.
+If emscripten (`emcc`) is on `PATH` this rebuilds `sm64-port` (in
+`build/<version>_web` and `build/<version>_web_headless`) and regenerates
+`WASM_ZIP_XOR/`, the Rust payload (`rust/pkg/*.wasm.zst`) and, with LLVM 18,
+the precompiled module. Otherwise it recombines the existing payloads with your
+ROM, which is enough to run every binding.
 
 The devcontainer (`.devcontainer/`) provisions emscripten, wasm-pack,
 wasm-bindgen and binaryen.

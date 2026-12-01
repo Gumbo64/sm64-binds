@@ -22,6 +22,12 @@ const own = engine.save_state();                // the build's own (raw) snapsho
 engine.load_state(own);
 ```
 
+Each game version has its two builds (`build/jp_web_headless` and
+`build/jp_web` for the Japanese 1.0 game) and its own tables (`tables.rs`,
+`tables_jp.rs`); `Build` has `Headless`, `Visual`, `HeadlessJp` and
+`VisualJp` (numbered 0 to 3 in the format and in the translator WASM). A state
+translates between the two builds of its version only.
+
 Code: `rust/src/sm64/portable/` (the translation; `std` only), `rust/src/sm64/portable_game.rs`
 (`SM64Game::export_portable` / `load_portable`), `rust/portable-wasm/` (the same translation
 as a WASM module for the browser), `javascript/src/scripts/sm64/portable.js` and

@@ -12,13 +12,21 @@ let report = game.load_mupen_state(&st)?;            // Mario, objects, camera, 
 println!("{report}");
 ```
 
+States of the US and of the Japanese 1.0 ROM are supported, each loaded into
+a game of its own version (told apart by the ROM MD5 the state stores:
+`MupenState::rom_version`). A state of the other version is refused; one of
+an unknown ROM loads into a US game as US, with a note in the report.
+
 - Code: `rust/src/sm64/mupen/`.
   - `st.rs`: the parser.
   - `load.rs`: the loader and warp.
   - `translate.rs`: pointer translation.
   - `layout.rs`: layout-driven byte swapping.
-  - `tables.rs`: generated.
-- Generator: `maketools/gen_mupen_tables.py`.
+  - `tables.rs` (US), `tables_jp.rs` (JP): generated; `set.rs` picks one.
+- Generator: `maketools/gen_mupen_tables.py` (`SM64_VERSION=jp ... MappingJP.map
+  --infer-from MappingUS.map` for JP: STROOP's JP map lacks file-local names,
+  which are inferred from the US map where an object's section has the same
+  size in both, a rule every symbol both maps name agrees with).
 - Check tool: `rust/examples/mupen_check.rs`.
 - Tests: `rust/tests/mupen.rs`, plus unit tests in `st.rs`.
 
