@@ -223,7 +223,13 @@ transplant possible:
 - **The object field union** (`rawData`): 4-byte slots that are a pointer,
   float or int depending on the behavior.
   - Words that look like KSEG0 pointers (0x80000001–0x807FFFFF) are
-    translated.
+    translated, and then put back as numbers where the slot holds no
+    pointer for this object. The rule is the one portable states use
+    (`docs/portable-state.md`, object fields): by the fields' declared types
+    and the object's behavior (`BHV_SLOTS`); where it can be either, only the
+    exact start of an object or a behavior script stays a pointer. A tiny
+    negative float (a speed decaying to a denormal) or a negative number in
+    that range is no longer taken for a pointer.
   - Segmented-looking words (the N64 keeps e.g. `oAnimations` as the script
     gave it) are translated only in slots that some field type declares as a
     pointer (`POINTER_SLOTS`). Elsewhere they stay numbers; `oBehParams`

@@ -19,6 +19,7 @@ use super::MupenState;
 use super::layout::{Counts, convert};
 use super::set::Tables;
 use super::translate::Translator;
+use crate::portable::SlotUse;
 use crate::sm64::SM64Game;
 
 /// What [`SM64Game::load_mupen_state`] did.
@@ -639,8 +640,11 @@ fn heap_struct(
 /// Object fields that hold two s16s were swapped as one 32-bit value by
 /// the generic layout (the field union cannot say): swap their halves back,
 /// for the slots every object uses that way and those its behavior does.
-/// And numbers that look like segmented addresses, in slots that never
-/// hold pointers, go back to being numbers.
+/// And numbers that the generic layout took for pointers (they looked like
+/// addresses) go back to being numbers: everything in a slot that holds no
+/// pointer for this object ([`Tables::object_slot_use`]), and in a slot that
+/// can be either, anything but the exact start of an object or a behavior
+/// script.
 fn fix_s16_fields(st: &MupenState, writes: &mut [(u32, Vec<u8>)], tr: &Translator) {
     let t = tr.t;
     let Some((n_pool, p_pool, _)) = t.target_by_name("gObjectPool") else {
@@ -652,8 +656,9 @@ fn fix_s16_fields(st: &MupenState, writes: &mut [(u32, Vec<u8>)], tr: &Translato
     for i in 0..POOL_CAPACITY {
         let no = n_pool + i * OBJECT_SIZE;
         let bhv = st.u32(no + OBJ_BEHAVIOR).unwrap_or(0);
+        let name = bhv_name(tr, bhv);
         let mut mask = t.s16_slots_all;
-        if let Some(name) = bhv_name(tr, bhv)
+        if let Some(name) = name
             && let Some((_, m)) = t.s16_slots.iter().find(|(n, _)| *n == name)
         {
             mask |= m;
@@ -663,9 +668,17 @@ fn fix_s16_fields(st: &MupenState, writes: &mut [(u32, Vec<u8>)], tr: &Translato
             let Some(v) = st.u32(at) else { continue };
             let o = (i * OBJECT_SIZE + 0x88 + 4 * slot) as usize;
             if mask >> slot & 1 == 0 {
-                // A segmented-looking number in a slot no behavior keeps a
-                // pointer in is a number (behavior params, for one).
-                if t.pointer_slots >> slot & 1 == 0 && super::layout::looks_like_segmented(v) {
+                let number = match t.object_slot_use(name, slot) {
+                    SlotUse::Number => true,
+                    SlotUse::Pointer => false,
+                    SlotUse::Unknown => {
+                        let object = v >= n_pool
+                            && v < n_pool + POOL_CAPACITY * OBJECT_SIZE
+                            && (v - n_pool) % OBJECT_SIZE == 0;
+                        !(v == 0 || object || bhv_name(tr, v).is_some())
+                    }
+                };
+                if number {
                     w.1[o..o + 4].copy_from_slice(&v.to_le_bytes());
                 }
                 continue;

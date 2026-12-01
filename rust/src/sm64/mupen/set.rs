@@ -18,6 +18,11 @@ pub struct Tables {
     pub s16_slots_all: u128,
     pub s16_slots: &'static [(&'static str, u128)],
     pub pointer_slots: u128,
+    /// Object field slots that only ever hold pointers.
+    pub always_pointer_slots: u128,
+    /// For the slots that hold a pointer in some fields and a number in
+    /// others: (behavior, slots its code uses as pointers, as numbers).
+    pub bhv_slots: &'static [(&'static str, u128, u128)],
     pub path_behaviors: &'static [&'static str],
     pub segment_named: &'static [(u32, u32, u32)],
     pub targets: &'static [Target],
@@ -35,6 +40,8 @@ macro_rules! tables_of {
             s16_slots_all: $t::S16_SLOTS_ALL,
             s16_slots: $t::S16_SLOTS,
             pointer_slots: $t::POINTER_SLOTS,
+            always_pointer_slots: $t::ALWAYS_POINTER_SLOTS,
+            bhv_slots: $t::BHV_SLOTS,
             path_behaviors: $t::PATH_BEHAVIORS,
             segment_named: $t::SEGMENT_NAMED,
             targets: $t::TARGETS,
@@ -94,5 +101,81 @@ impl Tables {
             .iter()
             .find(|t| t.3 == name)
             .map(|t| (t.0, t.1, t.2))
+    }
+}
+
+impl Tables {
+    /// What object field `slot` of an object running behavior `behavior`
+    /// holds, by the same rule as portable states
+    /// ([`crate::portable::object_slot_use`]).
+    pub fn object_slot_use(&self, behavior: Option<&str>, slot: u32) -> crate::portable::SlotUse {
+        use crate::portable::SlotUse;
+        let bit = 1u128 << slot;
+        if self.pointer_slots & bit == 0 {
+            return SlotUse::Number;
+        }
+        if self.always_pointer_slots & bit != 0 {
+            return SlotUse::Pointer;
+        }
+        let Some(b) = behavior else {
+            return SlotUse::Unknown;
+        };
+        match self.bhv_slots.binary_search_by_key(&b, |e| e.0) {
+            Ok(i) => {
+                let (_, ptr, num) = self.bhv_slots[i];
+                match (ptr & bit != 0, num & bit != 0) {
+                    (true, false) => SlotUse::Pointer,
+                    (false, true) => SlotUse::Number,
+                    _ => SlotUse::Unknown,
+                }
+            }
+            Err(_) => SlotUse::Unknown,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::RomVersion;
+    use crate::portable::{Build, SlotUse, object_slot_use};
+
+    /// Mupen states and portable states tell numbers from pointers in an
+    /// object's fields the same way, for every behavior and slot.
+    #[test]
+    fn object_slots_agree_with_portable_states() {
+        for (version, build) in [
+            (RomVersion::Us, Build::Headless),
+            (RomVersion::Jp, Build::HeadlessJp),
+        ] {
+            let m = super::for_version(version);
+            let p = build.tables();
+            for &(addr, _, _, name) in p.bhv_slots {
+                for slot in 0..0x50 {
+                    assert_eq!(
+                        m.object_slot_use(Some(name), slot),
+                        object_slot_use(p, Some(addr), slot),
+                        "{version} {name} slot {slot:#x}"
+                    );
+                }
+            }
+            for slot in 0..0x50 {
+                assert_eq!(
+                    m.object_slot_use(None, slot),
+                    object_slot_use(p, None, slot)
+                );
+            }
+            // A sign's interaction type, behavior params, angles: numbers.
+            for slot in [0x2A, 0x40, 0x10, 0x13] {
+                assert_eq!(
+                    m.object_slot_use(Some("bhvMessagePanel"), slot),
+                    SlotUse::Number
+                );
+            }
+            assert_eq!(m.object_slot_use(Some("bhvMario"), 0x1B), SlotUse::Number);
+            assert_eq!(
+                m.object_slot_use(Some("bhvChainChomp"), 0x1B),
+                SlotUse::Pointer
+            );
+        }
     }
 }
