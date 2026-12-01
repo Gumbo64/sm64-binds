@@ -9,7 +9,6 @@
 //! Run with: cargo run --release --bench diagnostics -- ../baserom.us.z64
 
 use std::hint::black_box;
-use std::io::Read;
 
 use sm64_binds::{GamePad, SM64GameGenerator};
 use wasmer::*;
@@ -17,23 +16,13 @@ use wasmer::*;
 mod harness;
 use harness::{Bencher, rom_path_from_args, target_from_args};
 
-/// Recombines the distributed XOR payload with the ROM and unzips it.
-///
-/// Same transform as `SM64GameGenerator::rom_to_wasm_bytes`, but kept
-/// separate here so diagnostics hands raw WASM bytes straight to wasmer
-/// without going through the crate's engine (whose compile timing belongs to
-/// `hot_paths`' setup rows, not this binary).
+/// The headless WASM decoded from the crate's payload with the ROM: only the
+/// decoding (`SM64GameGenerator::rom_to_wasm_bytes`), so diagnostics hands
+/// raw WASM bytes straight to wasmer without going through the crate's engine
+/// (whose compile timing belongs to `hot_paths`' setup rows, not this binary).
 fn rom_wasm(rom_path: &str) -> Vec<u8> {
     let rom = std::fs::read(rom_path).expect("no ROM");
-    let xor: &[u8] = include_bytes!("../pkg/sm64_headless.us.wasm.zip.xor");
-    let mut zipped = Vec::with_capacity(xor.len());
-    for (i, byte) in xor.iter().enumerate() {
-        zipped.push(byte ^ rom[i % rom.len()]);
-    }
-    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(zipped)).unwrap();
-    let mut out = Vec::new();
-    archive.by_index(0).unwrap().read_to_end(&mut out).unwrap();
-    out
+    SM64GameGenerator::rom_to_wasm_bytes(rom)
 }
 
 /// Instantiates the game and boots it.
@@ -68,7 +57,7 @@ fn main() {
     b.section("wasm payload (once per process)");
     let rom_path = rom_path_from_args("../baserom.us.z64");
     let mut wasm_holder: Option<Vec<u8>> = None;
-    b.measure_once("rom_wasm (xor + unzip)", || {
+    b.measure_once("rom_wasm (zstd with the ROM)", || {
         wasm_holder = Some(rom_wasm(&rom_path));
     });
     let wasm = wasm_holder.unwrap();

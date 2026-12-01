@@ -3,7 +3,7 @@ name = "sm64-binds"
 version = "2.3.0"
 edition = "2024"
 
-description = "Mario 64 using WASM. Requires a US .z64 version ROM to work (8.00MB)"
+description = "Mario 64 using WASM. Requires a US or Japanese (1.0) .z64 ROM to work (8.00MB)"
 license = "MIT OR Apache-2.0"
 readme = "../README.md"
 keywords = ["mario64", "sm64", "wasm", "game", "nintendo"]
@@ -14,9 +14,12 @@ documentation = "https://docs.rs/sm64-binds"
 # Only what building the library needs.
 include = [
     "src/**/*.rs",
-    "pkg/sm64_headless.us.wasm.zip.xor",
+    "pkg/sm64_headless.us.wasm.zst",
+    "pkg/sm64_headless.jp.wasm.zst",
     "pkg/sm64_headless.x86_64-linux.wasmu",
     "pkg/sm64_headless.x86_64-linux.wasmu.sha1",
+    "pkg/sm64_headless.jp.x86_64-linux.wasmu",
+    "pkg/sm64_headless.jp.x86_64-linux.wasmu.sha1",
 ]
 
 [dependencies]
@@ -27,7 +30,8 @@ sha1 = "0.10.6"
 # (maketools/precompile pins the same version).
 wasmer = { version = "=6.1.0", default-features = false }
 getrandom = { version = "0.3", features = ["wasm_js"] }
-zip = "6.0.0"
+# The bundled WASM payloads (src/sm64/payload.rs): pure Rust, so wasm32 builds too.
+ruzstd = "0.9.1"
 # Mupen64 savestates (src/sm64/mupen): gzip, and LZ4 frames from rr-lua.
 flate2 = "1.1"
 lz4_flex = "0.14"

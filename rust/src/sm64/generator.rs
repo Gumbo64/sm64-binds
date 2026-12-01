@@ -7,11 +7,9 @@ use wasmer::{Engine, Module};
 
 use super::SM64Game;
 use super::memory::MemoryLayout;
-use super::util::{check_hash, unzip_bytes, xor_bytes};
+use super::payload;
+use super::version::RomVersion;
 use super::wasm_module::{self, BuildId, DataSegments};
-
-/// The distributable WASM payload, XOR'd against a US `.z64` ROM.
-const XOR_BYTES: &[u8] = include_bytes!("../../pkg/sm64_headless.us.wasm.zip.xor");
 
 /// How a generator's games run the game's code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -37,14 +35,13 @@ pub struct SM64GameGenerator {
 }
 
 impl SM64GameGenerator {
-    /// Builds a generator from a US `.z64` ROM (8.00 MB, big endian).
+    /// Builds a generator from a `.z64` ROM (8.00 MB, big endian): the US or
+    /// the Japanese 1.0 release, told apart by SHA-1. Each runs its own build
+    /// of the game ([`SM64GameGenerator::get_version`]).
     pub fn new(rom_bytes: Vec<u8>) -> Result<Self, Error> {
-        if !check_hash(&rom_bytes) {
-            return Err(Error::msg(
-                "Invalid ROM. Should be a US copy, in z64 format (8.00MB)",
-            ));
-        };
-        Self::from_wasm(Self::rom_to_wasm_bytes(rom_bytes))
+        let version = RomVersion::detect(&rom_bytes)
+            .ok_or_else(|| Error::msg(RomVersion::unknown_rom_message()))?;
+        Self::from_wasm(payload::decode(version, &rom_bytes)?)
     }
 
     #[cfg(feature = "fs")]
@@ -54,7 +51,8 @@ impl SM64GameGenerator {
     }
 
     /// Builds a generator from a headless WASM (such as a fresh build of
-    /// `sm64-port`), bypassing ROM validation.
+    /// `sm64-port`), bypassing ROM validation. Its version is JP when its code
+    /// is the bundled JP build's, US otherwise.
     pub fn from_wasm(wasm_bytes: impl AsRef<[u8]>) -> Result<Self, Error> {
         Self::from_wasm_with(wasm_bytes, Backend::Auto)
     }
@@ -76,9 +74,20 @@ impl SM64GameGenerator {
         SM64Game::from_source(&self.source)
     }
 
-    /// Recombines the distributed XOR payload with the ROM and unzips it.
+    /// Which version of the game this generator's games are.
+    pub fn get_version(&self) -> RomVersion {
+        self.source.version
+    }
+
+    /// The headless WASM the crate ships for the ROM's version, decoded with
+    /// the ROM (`sm64/payload.rs`).
+    ///
+    /// # Panics
+    ///
+    /// Panics if `rom_bytes` is not a supported ROM.
     pub fn rom_to_wasm_bytes(rom_bytes: Vec<u8>) -> Vec<u8> {
-        unzip_bytes(&xor_bytes(XOR_BYTES, &rom_bytes))
+        let version = RomVersion::detect(&rom_bytes).expect("not a supported ROM");
+        payload::decode(version, &rom_bytes).expect("decoding the bundled WASM")
     }
 
     /// A new game that is a copy of `game`.
@@ -103,6 +112,8 @@ pub(super) struct GameSource {
     pub(super) build_id: BuildId,
     /// Where its memory is constant, from its data.
     pub(super) layout: MemoryLayout,
+    /// Which game it is.
+    pub(super) version: RomVersion,
 }
 
 impl GameSource {
@@ -144,6 +155,7 @@ impl GameSource {
             segments: None,
             build_id: wasm_module::build_id(&code),
             layout: MemoryLayout::from_data(&data),
+            version: RomVersion::of_build(&wasm_module::build_id(&code)),
         })
     }
 
@@ -165,6 +177,7 @@ impl GameSource {
                     layout: MemoryLayout::from_data(&segments),
                     segments: Some(std::sync::Arc::new(segments)),
                     build_id,
+                    version: RomVersion::of_build(&build_id),
                 }),
             )
         }

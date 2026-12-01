@@ -7,6 +7,7 @@ mod game_state;
 mod generator;
 mod memory;
 pub mod mupen;
+mod payload;
 pub mod portable;
 mod portable_game;
 #[cfg(all(
@@ -18,7 +19,7 @@ mod portable_game;
 mod precompiled;
 mod save_state;
 mod sync;
-mod util;
+mod version;
 mod wasm_module;
 
 pub use game_pad::GamePad;
@@ -26,6 +27,7 @@ pub use game_state::{GAME_STATE_SIZE, GameState};
 pub use generator::{Backend, SM64GameGenerator};
 pub use portable_game::PortableLoadReport;
 pub use save_state::SaveState;
+pub use version::RomVersion;
 
 use generator::GameSource;
 use memory::MemoryLayout;
@@ -53,6 +55,8 @@ pub struct SM64Game {
     precompiled: bool,
     /// Which build of the game this is, for [`SaveState`]s.
     build_id: BuildId,
+    /// Which version of the game it is.
+    version: RomVersion,
     /// Which parts of memory are constant.
     layout: MemoryLayout,
     sync: SyncState,
@@ -111,9 +115,16 @@ impl SM64Game {
             },
             precompiled: source.segments.is_some(),
             build_id: source.build_id,
+            version: source.version,
             layout: source.layout,
             sync: SyncState::new(),
         })
+    }
+
+    /// Which version of the game this is (the ROM's, for a game made from
+    /// one).
+    pub fn get_version(&self) -> RomVersion {
+        self.version
     }
 
     /// Which way this game's code was compiled: `"precompiled"` (ahead of
