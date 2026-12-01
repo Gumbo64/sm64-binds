@@ -15,28 +15,28 @@ import sys
 
 # (source, packaged) pairs that must be byte identical.
 PAIRS = [
-    (
-        "WASM_ZIP_XOR/sm64_headless.us.wasm.zip.xor",
-        "rust/pkg/sm64_headless.us.wasm.zip.xor",
-    ),
-    (
-        "WASM_ZIP_XOR/sm64_headless.us.wasm.zip.xor",
-        "python/src/sm64_binds/pkg/sm64_headless.us.wasm.zip.xor",
-    ),
-    (
-        "WASM_ZIP_XOR/sm64.us.wasm.zip.xor",
-        # Named .png because webpack rejects .xor files.
-        "javascript/src/scripts/sm64/pkg/sm64.us.wasm.zip.xor.png",
-    ),
-    (
-        "WASM_ZIP_XOR/sm64_headless.us.wasm.zip.xor",
-        # The headless game for the browser (the replay player's worker).
-        "javascript/src/scripts/sm64/pkg/sm64_headless.us.wasm.zip.xor.png",
-    ),
-    (
-        "WASM_JS/sm64.us.js",
-        "javascript/src/scripts/sm64/pkg/sm64.us.js",
-    ),
+    pair
+    for version in ("us", "jp")
+    for pair in (
+        (
+            f"WASM_ZIP_XOR/sm64_headless.{version}.wasm.zip.xor",
+            f"python/src/sm64_binds/pkg/sm64_headless.{version}.wasm.zip.xor",
+        ),
+        (
+            f"WASM_ZIP_XOR/sm64.{version}.wasm.zip.xor",
+            # Named .png because webpack rejects .xor files.
+            f"javascript/src/scripts/sm64/pkg/sm64.{version}.wasm.zip.xor.png",
+        ),
+        (
+            f"WASM_ZIP_XOR/sm64_headless.{version}.wasm.zip.xor",
+            # The headless game for the browser (the replay player's worker).
+            f"javascript/src/scripts/sm64/pkg/sm64_headless.{version}.wasm.zip.xor.png",
+        ),
+        (
+            f"WASM_JS/sm64.{version}.js",
+            f"javascript/src/scripts/sm64/pkg/sm64.{version}.js",
+        ),
+    )
 ]
 
 def sha256(path: pathlib.Path) -> str:
@@ -65,12 +65,18 @@ def main() -> int:
     # A truncated payload would only surface for users at runtime, so catch a
     # suspiciously small one here. maketools/test_tools.py does the full
     # recombine when a ROM is present.
+    # The Rust crate's payloads are its own (zstd against the ROM, made by
+    # maketools/zstd_payload.py), so they only have a size check.
     for packaged in (
-        "rust/pkg/sm64_headless.us.wasm.zip.xor",
+        "rust/pkg/sm64_headless.us.wasm.zst",
+        "rust/pkg/sm64_headless.jp.wasm.zst",
         "python/src/sm64_binds/pkg/sm64_headless.us.wasm.zip.xor",
+        "python/src/sm64_binds/pkg/sm64_headless.jp.wasm.zip.xor",
     ):
         path = root / packaged
-        if path.exists() and path.stat().st_size < 1_000_000:
+        if not path.exists():
+            failures.append(f"{packaged} is missing")
+        elif path.stat().st_size < 1_000_000:
             failures.append(f"{packaged} is implausibly small")
 
 

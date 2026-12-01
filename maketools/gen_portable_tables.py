@@ -4,6 +4,11 @@ in the headless WASM (build/us_web_headless) and in the rendering WASM
 (build/us_web), for translating a save state from one build to the other.
 
     python3 maketools/gen_portable_tables.py [<sm64-port dir>]
+    SM64_VERSION=jp python3 maketools/gen_portable_tables.py
+
+`SM64_VERSION` (us, the default, or jp) picks the game version: its builds
+(`build/<version>_web_headless` and `build/<version>_web`) and the output,
+which is `tables.rs` for us and `tables_<version>.rs` otherwise.
 
 Both builds are linked from the same objects, so their linker maps
 (`sm64.map`, written with -Wl,-Map) list the same input sections with the same
@@ -41,9 +46,10 @@ import tools  # noqa: E402
 
 PORT = _args[0] if _args else os.path.join(HERE, "..", "sm64-port")
 G.PORT = PORT
-BUILD_H = os.path.join(PORT, "build", "us_web_headless")
-BUILD_V = os.path.join(PORT, "build", "us_web")
-OUT = os.path.join(HERE, "..", "rust", "src", "sm64", "portable", "tables.rs")
+VERSION = G.VERSION
+BUILD_H = os.path.join(PORT, "build", f"{VERSION}_web_headless")
+BUILD_V = os.path.join(PORT, "build", f"{VERSION}_web")
+OUT = os.path.join(HERE, "..", "rust", "src", "sm64", "portable", G.TABLES)
 
 # Where DWARF types come from. levels/castle_inside holds the paintings, which
 # are mutable structs in .data.
@@ -216,7 +222,7 @@ def set_offsets(offsets):
 
 def function_table(build_dir, funcs):
     """{table index: (object, function name)} for the build."""
-    offsets, table, imported, code_start = wasm_functions(os.path.join(build_dir, "sm64.us.wasm"))
+    offsets, table, imported, code_start = wasm_functions(os.path.join(build_dir, f"sm64.{VERSION}.wasm"))
     # the map's offsets are from before the link's last rewrite of the module
     raw = {key: off for key, off in funcs.items() if key != "code_start"}
     lowest = min(raw.values())
@@ -266,10 +272,10 @@ def changed_data(syh):
 
 
 def main():
-    sh, syh, fh = parse_map(os.path.join(BUILD_H, "sm64.map"), "us_web_headless")
-    sv, syv, fv = parse_map(os.path.join(BUILD_V, "sm64.map"), "us_web")
-    id_h = hashlib.sha1(tools.strip_wasm_data(open(os.path.join(BUILD_H, "sm64.us.wasm"), "rb").read())).hexdigest()
-    id_v = hashlib.sha1(tools.strip_wasm_data(open(os.path.join(BUILD_V, "sm64.us.wasm"), "rb").read())).hexdigest()
+    sh, syh, fh = parse_map(os.path.join(BUILD_H, "sm64.map"), f"{VERSION}_web_headless")
+    sv, syv, fv = parse_map(os.path.join(BUILD_V, "sm64.map"), f"{VERSION}_web")
+    id_h = hashlib.sha1(tools.strip_wasm_data(open(os.path.join(BUILD_H, f"sm64.{VERSION}.wasm"), "rb").read())).hexdigest()
+    id_v = hashlib.sha1(tools.strip_wasm_data(open(os.path.join(BUILD_V, f"sm64.{VERSION}.wasm"), "rb").read())).hexdigest()
 
     # --- DWARF -------------------------------------------------------------
     srcs = []

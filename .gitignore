@@ -1,8 +1,13 @@
 # ROM and build outputs of the WASM builds
 baserom.us.z64
+baserom.jp.z64
 sm64.us
 sm64_headless.us
 sm64.us.wasm
+sm64.jp.wasm
+sm64_headless.jp.wasm
+sm64.jp.wasm.zip
+sm64_headless.jp.wasm.zip
 sm64_headless.us.wasm
 sm64.us.wasm.zip
 sm64_headless.us.wasm.zip

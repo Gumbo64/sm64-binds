@@ -3,12 +3,25 @@
 the N64 (US ROM) and in the headless WASM, and how each is laid out.
 
     python3 maketools/gen_mupen_tables.py <N64 US decomp linker map> [<sm64-port dir>]
+    SM64_VERSION=jp python3 maketools/gen_mupen_tables.py <N64 JP decomp linker map> --infer-from <N64 US decomp linker map>
 
-The N64 addresses come from a linker map of the US decomp build (for example
-STROOP's `Mappings/MappingUS.map`). The WASM addresses come from the headless
-build's map (`build/us_web_headless/sm64.map`), which only matches the WASM it
-was linked with, so the output records that WASM's build id (the SHA-1 of its
-code) and the loader refuses other builds.
+The N64 addresses come from a linker map of the decomp build of the same
+version (for example STROOP's `Mappings/MappingUS.map`, or `MappingJP.map`).
+The WASM addresses come from the headless build's map
+(`build/us_web_headless/sm64.map`), which only matches the WASM it was linked
+with, so the output records that WASM's build id (the SHA-1 of its code) and
+the loader refuses other builds.
+
+`SM64_VERSION` (us, the default, or jp) picks the game version: its build
+(`build/<version>_web_headless`), its defines, and the output, which is
+`tables.rs` for us and `tables_<version>.rs` otherwise.
+
+STROOP's JP map names fewer symbols than its US one (file-local variables
+such as `gRandomSeed16` are missing). `--infer-from <US map>` fills them in:
+where an object's section has the same size in both maps, a symbol the
+reference map names is at the same offset in it. Every symbol both maps name
+agrees with this (3035 of them for STROOP's maps), and only absent names are
+added.
 
 The layouts come from the port's own sources: each game and engine file is
 compiled again with emcc and `-g` (same defines as the headless build, wasm32
@@ -30,16 +43,27 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import tools  # noqa: E402  (strip_wasm_data, the same as the Rust build id)
 
-N64_MAP = sys.argv[1] if len(sys.argv) > 1 else None
-PORT = sys.argv[2] if len(sys.argv) > 2 else os.path.join(HERE, "..", "sm64-port")
-BUILD = os.path.join(PORT, "build", "us_web_headless")
-OUT = os.path.join(HERE, "..", "rust", "src", "sm64", "mupen", "tables.rs")
+_args = sys.argv[1:]
+# --infer-from <map>: see infer_n64_symbols.
+N64_REFERENCE_MAP = None
+if "--infer-from" in _args:
+    i = _args.index("--infer-from")
+    N64_REFERENCE_MAP = _args[i + 1] if i + 1 < len(_args) else None
+    del _args[i:i + 2]
+N64_MAP = _args[0] if len(_args) > 0 else None
+PORT = _args[1] if len(_args) > 1 else os.path.join(HERE, "..", "sm64-port")
+VERSION = os.environ.get("SM64_VERSION", "us")
+if VERSION not in ("us", "jp"):
+    sys.exit(f"SM64_VERSION must be us or jp, not {VERSION}")
+BUILD = os.path.join(PORT, "build", f"{VERSION}_web_headless")
+TABLES = "tables.rs" if VERSION == "us" else f"tables_{VERSION}.rs"
+OUT = os.path.join(HERE, "..", "rust", "src", "sm64", "mupen", TABLES)
 EMSDK = os.environ.get("EMSDK", "/usr/local/emsdk")
 DWARFDUMP = os.path.join(EMSDK, "upstream", "bin", "llvm-dwarfdump")
 
 CFLAGS = (
-    "-c -g -O0 -D_LANGUAGE_C -Iinclude -Ibuild/us_web_headless -Ibuild/us_web_headless/include -Isrc -I. "
-    "-DHEADLESS_VERSION=1 -DVERSION_US=1 -DF3DEX_GBI_2E=1 -DNON_MATCHING=1 -DAVOID_UB=1 -DTARGET_WEB "
+    f"-c -g -O0 -D_LANGUAGE_C -Iinclude -Ibuild/{VERSION}_web_headless -Ibuild/{VERSION}_web_headless/include -Isrc -I. "
+    f"-DHEADLESS_VERSION=1 -DVERSION_{VERSION.upper()}=1 -DF3DEX_GBI_2E=1 -DNON_MATCHING=1 -DAVOID_UB=1 -DTARGET_WEB "
     "-fPIC -DNO_SEGMENTED_MEMORY -DUSE_SYSTEM_MALLOC -DWIDESCREEN -fno-strict-aliasing -fwrapv -w"
 ).split()
 
@@ -48,7 +72,9 @@ SOURCES = ["src/game", "src/engine", "src/menu", "src/buffers"]
 # Symbols only one side has, that the loader needs by name.
 N64_ONLY = ["sSurfacePool", "sSurfaceNodePool", "sSurfacePoolSize", "sSegmentTable"]
 PORT_ONLY = [("surface_load", "sStaticSurfacePool"), ("surface_load", "sStaticSurfaceNodePool"),
-             ("surface_load", "sDynamicSurfacePool"), ("surface_load", "sDynamicSurfaceNodePool")]
+             ("surface_load", "sDynamicSurfacePool"), ("surface_load", "sDynamicSurfaceNodePool"),
+             # For warping (warp_to_mupen_area): STROOP's JP map does not name it.
+             ("level_update", "sWarpCheckpointActive")]
 
 # Copied although their units are not.
 COPY_EXTRA = {"gObjParentGraphNode", "gAreaUpdateCounter"}
@@ -94,6 +120,49 @@ NO_COPY = {
     # Vtx is bigger in the port.
     "gSnowTempVtx", "gBubbleTempVtx",
 }
+
+
+def n64_map_sections(path):
+    """(object, section) -> (address, size, [(name, address)]) of an N64 map,
+    for the sections linked at a virtual or segmented address."""
+    secs = {}
+    cur = None
+    sect = re.compile(r"^ (\.\w+)\s+0x([0-9a-f]{16})\s+0x([0-9a-f]+)\s+build/\w+/(\S+)$")
+    sym = re.compile(r"^\s+0x([0-9a-f]{16})\s+([A-Za-z_][A-Za-z0-9_]*)\s*$")
+    for line in open(path, errors="replace"):
+        m = sect.match(line)
+        if m:
+            addr = int(m.group(2), 16)
+            cur = (m.group(4), m.group(1)) if 0 < addr <= 0xFFFFFFFF else None
+            if cur:
+                secs[cur] = (addr, int(m.group(3), 16), [])
+            continue
+        m = sym.match(line)
+        if m and cur:
+            secs[cur][2].append((m.group(2), int(m.group(1), 16)))
+    return secs
+
+
+def infer_n64_symbols(syms, path, reference):
+    """Adds to `syms` (of the map at `path`) the symbols the `reference` map
+    names in sections both maps have at the same size, at the same offset.
+    Fails if a symbol both name is somewhere else."""
+    ours = n64_map_sections(path)
+    added = 0
+    for key, (ref_addr, size, ref_syms) in n64_map_sections(reference).items():
+        if key not in ours or ours[key][1] != size:
+            continue
+        addr = ours[key][0]
+        named = dict(ours[key][2])
+        for name, a in ref_syms:
+            at = addr + (a - ref_addr)
+            if name in named:
+                if named[name] != at:
+                    sys.exit(f"{name}: {path} has it at {named[name]:#x}, {reference} implies {at:#x}")
+            elif name not in syms:
+                syms[name] = at
+                added += 1
+    print(f"{added} N64 symbols inferred from {reference}", file=sys.stderr)
 
 
 def parse_n64_map(path):
@@ -454,11 +523,13 @@ def main():
     if not N64_MAP:
         sys.exit(__doc__)
     n64 = parse_n64_map(N64_MAP)
+    if N64_REFERENCE_MAP:
+        infer_n64_symbols(n64, N64_MAP, N64_REFERENCE_MAP)
     for port_name, n64_name in ALIASES.items():
         if n64_name in n64:
             n64[port_name] = n64.pop(n64_name)
     port, port_by_name = parse_port_map(os.path.join(BUILD, "sm64.map"))
-    wasm = open(os.path.join(BUILD, "sm64.us.wasm"), "rb").read()
+    wasm = open(os.path.join(BUILD, f"sm64.{VERSION}.wasm"), "rb").read()
     build_id = hashlib.sha1(tools.strip_wasm_data(wasm)).hexdigest()
 
     srcs = []
@@ -522,7 +593,7 @@ def main():
 
     out = []
     w = out.append
-    w("// Generated by maketools/gen_mupen_tables.py from the US decomp's linker map,")
+    w(f"// Generated by maketools/gen_mupen_tables.py from the {VERSION.upper()} decomp's linker map,")
     w("// the headless build's map and the DWARF of the port's sources. Do not edit.")
     w("#![allow(dead_code)]")
     w("")

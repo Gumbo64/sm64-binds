@@ -1,0 +1,17 @@
+[package]
+name = "sm64-zstd-payload"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Compresses a headless game WASM against its ROM (maketools/zstd_payload.py)"
+
+[dependencies]
+anyhow = "1.0.100"
+zstd = { version = "0.13", features = ["zdict_builder", "experimental"] }
+zstd-sys = { version = "2", features = ["zdict_builder"] }
+ruzstd = "0.9.1"
+
+[profile.release]
+debug = false
+
+[workspace]
