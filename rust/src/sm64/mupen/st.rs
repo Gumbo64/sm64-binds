@@ -26,6 +26,9 @@ pub const RDRAM_SIZE: usize = 0x80_0000;
 /// The MD5 of the US `.z64` ROM, as both emulators write it (upper case hex).
 pub const US_ROM_MD5: &str = "20B854B239203BAF6C961B850A4A51A2";
 
+/// The MD5 of the Japanese 1.0 `.z64` ROM, as both emulators write it.
+pub const JP_ROM_MD5: &str = "85D61F5525AF708C9F1E84DCE6DC10E9";
+
 const M64P_MAGIC: &[u8; 8] = b"M64+SAVE";
 
 /// Mupen64Plus: everything before the RDRAM is 44 header bytes and 400
@@ -339,6 +342,14 @@ impl MupenState {
     /// Whether the state is from the US ROM, by the MD5 it stores.
     pub fn is_us_rom(&self) -> bool {
         self.rom_md5.eq_ignore_ascii_case(US_ROM_MD5)
+    }
+
+    /// Which ROM the state is from, by the MD5 it stores: `None` for one
+    /// that is neither the US nor the JP 1.0 ROM.
+    pub fn rom_version(&self) -> Option<crate::RomVersion> {
+        crate::RomVersion::ALL
+            .into_iter()
+            .find(|v| self.rom_md5.eq_ignore_ascii_case(v.rom_md5()))
     }
 
     /// All of RDRAM, in N64 (big-endian) byte order.

@@ -7,6 +7,7 @@
 //! swap 2, 4 or 8-byte scalars from big to little endian, and translate
 //! pointers from N64 addresses to port addresses ([`Translator`]).
 
+use super::set::Tables;
 use super::translate::Translator;
 
 /// What a value is.
@@ -78,7 +79,7 @@ pub fn convert(
     tr: &mut Translator,
     counts: &mut Counts,
 ) {
-    for &Item(offset, kind, count, stride) in super::tables::LAYOUTS[layout as usize] {
+    for &Item(offset, kind, count, stride) in tr.t.layouts[layout as usize] {
         for i in 0..count {
             let o = (offset + i * stride) as usize;
             convert_value(kind, n64, out, o, at, tr, counts);
@@ -112,7 +113,7 @@ fn convert_value(
         K::S8 => 8,
         K::Opaque(_) => return,
         K::Layout(l) => {
-            let len: usize = layout_size(l);
+            let len: usize = layout_size(tr.t, l);
             if let (Some(src), Some(dst)) = (n64.get(o..o + len), out.get_mut(o..o + len)) {
                 convert(l, src, dst, at + o as u32, tr, c);
             }
@@ -169,8 +170,8 @@ pub fn looks_like_segmented(v: u32) -> bool {
 }
 
 /// The extent of a layout: the end of its last item.
-pub fn layout_size(layout: u16) -> usize {
-    super::tables::LAYOUTS[layout as usize]
+pub fn layout_size(t: &Tables, layout: u16) -> usize {
+    t.layouts[layout as usize]
         .iter()
         .map(|&Item(offset, kind, count, stride)| {
             let last = match kind {
@@ -179,23 +180,10 @@ pub fn layout_size(layout: u16) -> usize {
                 K::S4 | K::Ptr(_) | K::Fn | K::Word => 4,
                 K::S8 => 8,
                 K::Opaque(n) => n as usize,
-                K::Layout(l) => layout_size(l),
+                K::Layout(l) => layout_size(t, l),
             };
             offset as usize + (count.max(1) as usize - 1) * stride as usize + last
         })
         .max()
         .unwrap_or(0)
-}
-
-/// A named struct's (size, layout), from `NAMED`.
-pub fn named(name: &str) -> Option<(u32, u16)> {
-    super::tables::NAMED
-        .binary_search_by(|(n, _, _)| n.cmp(&name))
-        .ok()
-        .map(|i| (super::tables::NAMED[i].1, super::tables::NAMED[i].2))
-}
-
-/// A variable by name.
-pub fn var(name: &str) -> Option<&'static Var> {
-    super::tables::VARS.iter().find(|v| v.name == name)
 }

@@ -1181,7 +1181,7 @@ pub static VARS: &[Var] = &[
 /// N64 addresses of symbols the port does not have (or names differently).
 pub static N64_ONLY: &[(&str, u32)] = &[("sSurfacePool", 0x8038ee9c), ("sSurfaceNodePool", 0x8038ee98), ("sSurfacePoolSize", 0x8038eea0), ("sSegmentTable", 0x8033b400)];
 /// Port addresses of port-only symbols.
-pub static PORT_ONLY: &[(&str, u32)] = &[("sStaticSurfacePool", 0xb06100), ("sStaticSurfaceNodePool", 0xb060fc), ("sDynamicSurfacePool", 0xb06108), ("sDynamicSurfaceNodePool", 0xb06104)];
+pub static PORT_ONLY: &[(&str, u32)] = &[("sStaticSurfacePool", 0xb06100), ("sStaticSurfaceNodePool", 0xb060fc), ("sDynamicSurfacePool", 0xb06108), ("sDynamicSurfaceNodePool", 0xb06104), ("sWarpCheckpointActive", 0xb0a0d8)];
 
 /// Named structs: (name, size, layout), for structs reached through pointers.
 pub static NAMED: &[(&str, u32, u16)] = &[

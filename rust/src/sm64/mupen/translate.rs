@@ -19,13 +19,15 @@
 use std::collections::{BTreeMap, HashMap};
 
 use super::MupenState;
-use super::tables::{SEGMENT_NAMED, TARGETS};
+use super::set::Tables;
 
 /// The segment behavior scripts are loaded into.
 pub const BEHAVIOR_SEGMENT: u32 = 0x13;
 
 pub struct Translator<'a> {
     pub st: &'a MupenState,
+    /// The tables of the state's game version.
+    pub t: &'static Tables,
     /// N64 pointer -> port pointer. `None` where two sources disagreed.
     pairs: HashMap<u32, Option<u32>>,
     /// (N64 start, length, port start), sorted by N64 start when used.
@@ -52,6 +54,7 @@ impl<'a> Translator<'a> {
         }
         Translator {
             st,
+            t: st.tables(),
             pairs: HashMap::new(),
             regions: Vec::new(),
             sorted: true,
@@ -142,7 +145,7 @@ impl<'a> Translator<'a> {
         // animation tables, as the scripts gave them).
         if (0x0100_0000..0x2000_0000).contains(&v) {
             if v >> 24 == BEHAVIOR_SEGMENT
-                && let Some(p) = target(v)
+                && let Some(p) = self.t.target(v)
             {
                 return Some(p);
             }
@@ -164,7 +167,7 @@ impl<'a> Translator<'a> {
                 return Some(port + (v - start));
             }
         }
-        if let Some(p) = target(v) {
+        if let Some(p) = self.t.target(v) {
             return Some(p);
         }
         // Inside a loaded segment: segments can sit below one another, so
@@ -180,7 +183,7 @@ impl<'a> Translator<'a> {
         candidates.sort_unstable_by_key(|c| std::cmp::Reverse(c.0));
         for (_, seg) in candidates {
             let found = if seg >> 24 == BEHAVIOR_SEGMENT {
-                target(seg)
+                self.t.target(seg)
             } else {
                 self.segment_named(seg, v)
             };
@@ -197,10 +200,11 @@ impl<'a> Translator<'a> {
     /// name alone does not say which one the N64 has loaded).
     fn segment_named(&mut self, seg: u32, virt: u32) -> Option<u32> {
         let port = self.port?;
-        let i = SEGMENT_NAMED.partition_point(|e| e.0 <= seg);
-        let start = SEGMENT_NAMED.get(i.checked_sub(1)?)?.0;
+        let named = self.t.segment_named;
+        let i = named.partition_point(|e| e.0 <= seg);
+        let start = named.get(i.checked_sub(1)?)?.0;
         let mut found = None;
-        for &(s, p, size) in SEGMENT_NAMED[..i].iter().rev().take_while(|e| e.0 == start) {
+        for &(s, p, size) in named[..i].iter().rev().take_while(|e| e.0 == start) {
             if seg - s >= size {
                 continue;
             }
@@ -220,21 +224,6 @@ impl<'a> Translator<'a> {
         }
         found
     }
-}
-
-/// `v` inside a symbol both builds have: the same offset in the port's.
-pub fn target(v: u32) -> Option<u32> {
-    let i = TARGETS.partition_point(|t| t.0 <= v);
-    let t = TARGETS.get(i.checked_sub(1)?)?;
-    (v - t.0 < t.2).then(|| t.1 + (v - t.0))
-}
-
-/// A symbol both builds have, by name: (N64 address, port address, size).
-pub fn target_by_name(name: &str) -> Option<(u32, u32, u32)> {
-    TARGETS
-        .iter()
-        .find(|t| t.3 == name)
-        .map(|t| (t.0, t.1, t.2))
 }
 
 /// Whether N64 data at `n64` and port data at `port` (`size` bytes) are the

@@ -13,9 +13,11 @@
 
 use anyhow::{Result, bail};
 
+use crate::RomVersion;
+
 use super::MupenState;
-use super::layout::{Counts, convert, named, var};
-use super::tables::{BUILD_ID, N64_ONLY, PORT_ONLY, TARGETS, VARS};
+use super::layout::{Counts, convert};
+use super::set::Tables;
 use super::translate::Translator;
 use crate::sm64::SM64Game;
 
@@ -80,12 +82,8 @@ impl std::fmt::Display for MupenLoadReport {
     }
 }
 
-fn n64_only(name: &str) -> Option<u32> {
-    N64_ONLY.iter().find(|(n, _)| *n == name).map(|(_, a)| *a)
-}
-
-fn port_only(name: &str) -> Option<u32> {
-    PORT_ONLY.iter().find(|(n, _)| *n == name).map(|(_, a)| *a)
+fn n64_only(t: &Tables, name: &str) -> Option<u32> {
+    t.n64_only(name)
 }
 
 /// Little-endian reads of a port memory snapshot.
@@ -100,15 +98,15 @@ fn p16(m: &[u8], a: u32) -> u16 {
 
 /// A variable's value, as an integer, on each side (2 or 4 bytes).
 fn n64_int(st: &MupenState, name: &str) -> Option<i64> {
-    let v = var(name)?;
+    let v = st.tables().var(name)?;
     Some(match v.size {
         1 => st.u8(v.n64)? as i8 as i64,
         2 => st.s16(v.n64)? as i64,
         _ => st.u32(v.n64)? as i32 as i64,
     })
 }
-fn port_int(m: &[u8], name: &str) -> Option<i64> {
-    let v = var(name)?;
+fn port_int(t: &Tables, m: &[u8], name: &str) -> Option<i64> {
+    let v = t.var(name)?;
     Some(match v.size {
         1 => *m.get(v.port as usize)? as i8 as i64,
         2 => p16(m, v.port) as i16 as i64,
@@ -145,9 +143,9 @@ fn pool_items(m: &[u8], pool: u32, item: u32, count: u32) -> Vec<u32> {
 }
 
 /// Where an N64 address is, for reports: a variable and offset, or heap.
-fn describe(a: u32) -> String {
-    let i = VARS.partition_point(|v| v.n64 <= a);
-    if let Some(v) = i.checked_sub(1).map(|i| &VARS[i])
+fn describe(t: &Tables, a: u32) -> String {
+    let i = t.vars.partition_point(|v| v.n64 <= a);
+    if let Some(v) = i.checked_sub(1).map(|i| &t.vars[i])
         && a - v.n64 < v.size
     {
         return format!("{}+{:#x}", v.name, a - v.n64);
@@ -167,23 +165,29 @@ const OBJ_SPAWN_INFO: u32 = 0x4C;
 const OBJ_RESPAWN_INFO: u32 = 0x25C;
 
 impl MupenState {
-    /// The current level number (`gCurrLevelNum`) in a US state.
-    pub fn level(&self) -> Option<i16> {
-        self.s16(var("gCurrLevelNum")?.n64)
+    /// The tables for the state's game version: JP for a state of the JP
+    /// ROM, US otherwise.
+    pub(super) fn tables(&self) -> &'static Tables {
+        super::set::for_version(self.rom_version().unwrap_or(RomVersion::Us))
     }
-    /// The current area index (`gCurrAreaIndex`) in a US state.
+
+    /// The current level number (`gCurrLevelNum`) in a US or JP state.
+    pub fn level(&self) -> Option<i16> {
+        self.s16(self.tables().var("gCurrLevelNum")?.n64)
+    }
+    /// The current area index (`gCurrAreaIndex`) in a US or JP state.
     pub fn area(&self) -> Option<i16> {
-        self.s16(var("gCurrAreaIndex")?.n64)
+        self.s16(self.tables().var("gCurrAreaIndex")?.n64)
     }
     /// `gGlobalTimer`: frames since the game started.
     pub fn global_timer(&self) -> Option<u32> {
-        self.u32(var("gGlobalTimer")?.n64)
+        self.u32(self.tables().var("gGlobalTimer")?.n64)
     }
     /// Mario's `MarioState` (`gMarioStates[0]`) as the port lays it out,
     /// byte-swapped but with its pointers left as N64 addresses: offsets as
     /// in `include/types.h`.
     pub fn mario_state_bytes(&self) -> Option<Vec<u8>> {
-        let v = var("gMarioStates")?;
+        let v = self.tables().var("gMarioStates")?;
         let src = self.bytes(v.n64, v.size as usize)?;
         let mut out = vec![0u8; v.size as usize];
         let mut tr = Translator::new(self, None, None);
@@ -206,33 +210,52 @@ impl MupenState {
 }
 
 impl SM64Game {
-    /// Loads the game state of a Mupen64 savestate (US ROM) into this game.
+    /// Loads the game state of a Mupen64 savestate into this game, which
+    /// must be the same game version as the state's ROM (US or JP).
     ///
     /// This game must already be in the state's level and area (play or
     /// replay to it first): the level's geometry, collision and spawn lists
     /// stay this game's own, and everything that changes while playing is
     /// copied over (Mario, objects, camera, save file, HUD, timers, RNG, ...).
     /// Fails, without changing anything, if the state is from another level
-    /// or area, or this game is not the build the tables were made for.
+    /// or area, is from the other game version, or this game is not the
+    /// build the tables were made for.
     /// [`MupenLoadReport`] says what could not be translated.
     pub fn load_mupen_state(&mut self, st: &MupenState) -> Result<MupenLoadReport> {
-        let id: String = self.build_id.iter().map(|b| format!("{b:02x}")).collect();
-        if id != BUILD_ID {
-            bail!("Mupen state tables are for build {BUILD_ID}, this game is build {id}");
-        }
+        let version = self.get_version();
         let mut report = MupenLoadReport::default();
-        if !st.is_us_rom() {
-            report.notes.push(format!(
+        match st.rom_version() {
+            Some(v) if v != version => bail!(
+                "the state is from the {v} ROM (MD5 {}), this game is {version}",
+                st.rom_md5
+            ),
+            Some(_) => {}
+            // A state of an unknown ROM loads into a US game as before, as
+            // US; the JP tables are only for JP states.
+            None if version == RomVersion::Us => report.notes.push(format!(
                 "state is for ROM MD5 {}, not the US ROM",
                 st.rom_md5
-            ));
+            )),
+            None => bail!(
+                "the state is for ROM MD5 {}, not the {version} ROM ({})",
+                st.rom_md5,
+                version.rom_md5()
+            ),
+        }
+        let t = st.tables();
+        let id: String = self.build_id.iter().map(|b| format!("{b:02x}")).collect();
+        if id != t.build_id {
+            bail!(
+                "Mupen state tables are for build {}, this game is build {id}",
+                t.build_id
+            );
         }
         let snap: Vec<u8> = self.with_memory(|m| m.to_vec());
         let (Some(level), Some(area)) = (st.level(), st.area()) else {
             bail!("state has no level/area");
         };
-        let port_level = port_int(&snap, "gCurrLevelNum").unwrap_or(-1) as i16;
-        let port_area = port_int(&snap, "gCurrAreaIndex").unwrap_or(-1) as i16;
+        let port_level = port_int(t, &snap, "gCurrLevelNum").unwrap_or(-1) as i16;
+        let port_area = port_int(t, &snap, "gCurrAreaIndex").unwrap_or(-1) as i16;
         if (level, area) != (port_level, port_area) {
             bail!(
                 "the state is in level {level} area {area}, this game is in level {port_level} area {port_area}: \
@@ -262,7 +285,7 @@ impl SM64Game {
         }
         let snap: Vec<u8> = self.with_memory(|m| m.to_vec());
 
-        let mut tr = Translator::new(st, n64_only("sSegmentTable"), Some(&snap));
+        let mut tr = Translator::new(st, n64_only(t, "sSegmentTable"), Some(&snap));
         learn_behaviors(&mut tr, &snap);
         let level_copies = learn_tables(&mut tr, st, &snap, &mut report);
         let surfaces = learn_surfaces(&mut tr, st, &snap, &mut report, fresh);
@@ -273,7 +296,7 @@ impl SM64Game {
         // The variables.
         let mut writes: Vec<(u32, Vec<u8>)> = Vec::new();
         let mut counts = Counts::default();
-        for v in VARS.iter().filter(|v| v.copy) {
+        for v in t.vars.iter().filter(|v| v.copy) {
             let (Some(src), Some(dst)) = (
                 st.bytes(v.n64, v.size as usize),
                 snap.get(v.port as usize..(v.port + v.size) as usize),
@@ -289,7 +312,7 @@ impl SM64Game {
         fix_s16_fields(st, &mut writes, &tr);
 
         if let (Some((nb, pb, count)), Some((size, layout))) =
-            (report.envfx, named("EnvFxParticle"))
+            (report.envfx, t.named("EnvFxParticle"))
         {
             for k in 0..count {
                 heap_struct(
@@ -323,7 +346,7 @@ impl SM64Game {
         }
 
         // The level's paintings (their ripple state is level data).
-        if let Some((size, layout)) = named("Painting") {
+        if let Some((size, layout)) = t.named("Painting") {
             for &(n, p) in &paintings {
                 heap_struct(
                     &mut writes,
@@ -340,7 +363,7 @@ impl SM64Game {
         }
 
         // What objects allocated (chain segments).
-        if let Some((size, layout)) = named("ChainSegment") {
+        if let Some((size, layout)) = t.named("ChainSegment") {
             for &(n, p, len) in &object_heap {
                 debug_assert_eq!(len, size);
                 heap_struct(
@@ -358,7 +381,7 @@ impl SM64Game {
         }
 
         // The camera, which the area allocates.
-        if let (Some(gc), Some((size, layout))) = (var("gCamera"), named("Camera")) {
+        if let (Some(gc), Some((size, layout))) = (t.var("gCamera"), t.named("Camera")) {
             let (n, p) = (st.u32(gc.n64).unwrap_or(0), p32(&snap, gc.port));
             if n != 0 && p != 0 {
                 heap_struct(
@@ -395,7 +418,7 @@ impl SM64Game {
                     8u32,
                 ),
             ] {
-                let Some((size, layout)) = named(kind) else {
+                let Some((size, layout)) = t.named(kind) else {
                     continue;
                 };
                 debug_assert_eq!(size, item);
@@ -440,7 +463,7 @@ impl SM64Game {
             .failures
             .iter()
             .take(400)
-            .map(|(&at, &v)| (describe(at), at, v))
+            .map(|(&at, &v)| (describe(t, at), at, v))
             .collect();
 
         // Everything was computed from the snapshot; now write.
@@ -479,21 +502,28 @@ impl SM64Game {
     /// (a fade, an area change) it plays on with no input until that ends.
     /// Returns the frames played: 0 if the game was already there.
     pub fn warp_to_mupen_area(&mut self, st: &MupenState, max_frames: u32) -> Result<u32> {
+        let version = self.get_version();
+        if let Some(v) = st.rom_version()
+            && v != version
+        {
+            bail!("the state is from the {v} ROM, this game is {version}");
+        }
+        let t = super::set::for_version(version);
         let (Some(level), Some(area)) = (st.level(), st.area()) else {
             bail!("state has no level/area");
         };
         let here = |g: &SM64Game| {
             g.with_memory(|m| {
                 (
-                    port_int(m, "gCurrLevelNum").unwrap_or(-1) as i16,
-                    port_int(m, "gCurrAreaIndex").unwrap_or(-1) as i16,
-                    port_int(m, "sCurrPlayMode").unwrap_or(-1),
-                    p32(m, var("gMarioStates").map_or(0, |v| v.port) + 0x0C),
+                    port_int(t, m, "gCurrLevelNum").unwrap_or(-1) as i16,
+                    port_int(t, m, "gCurrAreaIndex").unwrap_or(-1) as i16,
+                    port_int(t, m, "sCurrPlayMode").unwrap_or(-1),
+                    p32(m, t.var("gMarioStates").map_or(0, |v| v.port) + 0x0C),
                 )
             })
         };
         let transition = |g: &SM64Game| {
-            g.with_memory(|m| p32(m, var("sTransitionUpdate").map_or(0, |v| v.port)))
+            g.with_memory(|m| p32(m, t.var("sTransitionUpdate").map_or(0, |v| v.port)))
         };
         if here(self).0 == level && here(self).1 == area {
             return Ok(0);
@@ -518,7 +548,9 @@ impl SM64Game {
         }
         // A warp node of the destination area, from the state's own list
         // (node 0x0A, the usual entry, if it has one).
-        let areas = var("gAreaData").ok_or_else(|| anyhow::anyhow!("no gAreaData"))?;
+        let areas = t
+            .var("gAreaData")
+            .ok_or_else(|| anyhow::anyhow!("no gAreaData"))?;
         let mut node = st.u32(areas.n64 + 60 * area as u32 + 0x14).unwrap_or(0);
         let mut ids = Vec::new();
         while node != 0 && ids.len() < 256 {
@@ -532,13 +564,13 @@ impl SM64Game {
         let writes: Vec<(&str, Vec<u8>)> = vec![
             (
                 "gCurrSaveFileNum",
-                (st.s16(var("gCurrSaveFileNum").unwrap().n64).unwrap_or(1))
+                (st.s16(t.var("gCurrSaveFileNum").unwrap().n64).unwrap_or(1))
                     .to_le_bytes()
                     .to_vec(),
             ),
             (
                 "gCurrActNum",
-                (st.s16(var("gCurrActNum").unwrap().n64).unwrap_or(1))
+                (st.s16(t.var("gCurrActNum").unwrap().n64).unwrap_or(1))
                     .to_le_bytes()
                     .to_vec(),
             ),
@@ -558,8 +590,13 @@ impl SM64Game {
             // SAFETY: as in load_mupen_state.
             let mem = unsafe { std::slice::from_raw_parts_mut(ptr, len) };
             for (name, bytes) in writes {
-                let v = var(name).unwrap();
-                mem[v.port as usize..v.port as usize + bytes.len()].copy_from_slice(&bytes);
+                let port = t
+                    .var(name)
+                    .map(|v| v.port)
+                    .or_else(|| t.port_only(name))
+                    .ok_or_else(|| anyhow::anyhow!("no {name} in the tables"))?
+                    as usize;
+                mem[port..port + bytes.len()].copy_from_slice(&bytes);
             }
         }
         for frame in 1..=max_frames {
@@ -602,8 +639,8 @@ fn heap_struct(
 /// And numbers that look like segmented addresses, in slots that never
 /// hold pointers, go back to being numbers.
 fn fix_s16_fields(st: &MupenState, writes: &mut [(u32, Vec<u8>)], tr: &Translator) {
-    use super::tables::{POINTER_SLOTS, S16_SLOTS, S16_SLOTS_ALL};
-    let Some((n_pool, p_pool, _)) = super::translate::target_by_name("gObjectPool") else {
+    let t = tr.t;
+    let Some((n_pool, p_pool, _)) = t.target_by_name("gObjectPool") else {
         return;
     };
     let Some(w) = writes.iter_mut().find(|w| w.0 == p_pool) else {
@@ -612,9 +649,9 @@ fn fix_s16_fields(st: &MupenState, writes: &mut [(u32, Vec<u8>)], tr: &Translato
     for i in 0..POOL_CAPACITY {
         let no = n_pool + i * OBJECT_SIZE;
         let bhv = st.u32(no + OBJ_BEHAVIOR).unwrap_or(0);
-        let mut mask = S16_SLOTS_ALL;
+        let mut mask = t.s16_slots_all;
         if let Some(name) = bhv_name(tr, bhv)
-            && let Some((_, m)) = S16_SLOTS.iter().find(|(n, _)| *n == name)
+            && let Some((_, m)) = t.s16_slots.iter().find(|(n, _)| *n == name)
         {
             mask |= m;
         }
@@ -625,7 +662,7 @@ fn fix_s16_fields(st: &MupenState, writes: &mut [(u32, Vec<u8>)], tr: &Translato
             if mask >> slot & 1 == 0 {
                 // A segmented-looking number in a slot no behavior keeps a
                 // pointer in is a number (behavior params, for one).
-                if POINTER_SLOTS >> slot & 1 == 0 && super::layout::looks_like_segmented(v) {
+                if t.pointer_slots >> slot & 1 == 0 && super::layout::looks_like_segmented(v) {
                     w.1[o..o + 4].copy_from_slice(&v.to_le_bytes());
                 }
                 continue;
@@ -644,7 +681,7 @@ fn fix_s16_fields(st: &MupenState, writes: &mut [(u32, Vec<u8>)], tr: &Translato
 /// are then paired entry by entry.
 fn learn_behaviors(tr: &mut Translator, snap: &[u8]) {
     let mut anim_tables = Vec::new();
-    for t in TARGETS.iter().filter(|t| t.0 >> 24 == 0x13) {
+    for t in tr.t.targets.iter().filter(|t| t.0 >> 24 == 0x13) {
         let Some(base) = tr.segmented_to_virtual(t.0) else {
             continue;
         };
@@ -705,9 +742,10 @@ fn learn_tables(
     snap: &[u8],
     report: &mut MupenLoadReport,
 ) -> LevelCopies {
+    let t = tr.t;
     let mut copies = Vec::new();
     learn_envfx(tr, st, snap, report);
-    if let Some(v) = var("gLoadedGraphNodes") {
+    if let Some(v) = t.var("gLoadedGraphNodes") {
         let (n, p) = (st.u32(v.n64).unwrap_or(0), p32(snap, v.port));
         if n != 0 && p != 0 {
             for i in 0..256 {
@@ -719,20 +757,20 @@ fn learn_tables(
         ("gMarioAnimsMemAlloc", 0x4000),
         ("gDemoInputsMemAlloc", 0x800),
     ] {
-        if let Some(v) = var(name) {
+        if let Some(v) = t.var(name) {
             tr.region(st.u32(v.n64).unwrap_or(0), len, p32(snap, v.port));
         }
     }
-    let camera = named("Camera").map_or(0, |c| c.0);
-    let spawn = named("SpawnInfo").map_or(32, |c| c.0);
-    let warp = named("ObjectWarpNode").map_or(12, |c| c.0);
-    if let Some(v) = var("gCamera") {
+    let camera = t.named("Camera").map_or(0, |c| c.0);
+    let spawn = t.named("SpawnInfo").map_or(32, |c| c.0);
+    let warp = t.named("ObjectWarpNode").map_or(12, |c| c.0);
+    if let Some(v) = t.var("gCamera") {
         tr.region(st.u32(v.n64).unwrap_or(0), camera, p32(snap, v.port));
     }
-    let Some(areas) = var("gAreaData") else {
+    let Some(areas) = t.var("gAreaData") else {
         return copies;
     };
-    if named("Area").map(|a| a.0) != Some(60) {
+    if t.named("Area").map(|a| a.0) != Some(60) {
         report
             .notes
             .push("struct Area is not 60 bytes; areas not paired".into());
@@ -793,13 +831,14 @@ fn learn_paintings(
     snap: &[u8],
     level: i16,
 ) -> Vec<(u32, u32)> {
+    let t = tr.t;
     let list = match level {
         6 => "sInsideCastlePaintings",
         7 => "sHmcPaintings",
         36 => "sTtmPaintings",
         _ => return Vec::new(),
     };
-    let (Some(v), Some((size, _))) = (var(list), named("Painting")) else {
+    let (Some(v), Some((size, _))) = (t.var(list), t.named("Painting")) else {
         return Vec::new();
     };
     let mut out = Vec::new();
@@ -826,10 +865,11 @@ fn learn_paintings(
 /// The environment effect particles (snow, bubbles, flowers, lava): an
 /// allocation made when the area loads, paired whole and copied.
 fn learn_envfx(tr: &mut Translator, st: &MupenState, snap: &[u8], report: &mut MupenLoadReport) {
+    let t = tr.t;
     let (Some(buf), Some(mode), Some((size, _))) = (
-        var("gEnvFxBuffer"),
+        t.var("gEnvFxBuffer"),
         n64_int(st, "gEnvFxMode"),
-        named("EnvFxParticle"),
+        t.named("EnvFxParticle"),
     ) else {
         return;
     };
@@ -842,9 +882,9 @@ fn learn_envfx(tr: &mut Translator, st: &MupenState, snap: &[u8], report: &mut M
     };
     let n = n64_int(st, count)
         .unwrap_or(0)
-        .min(port_int(snap, count).unwrap_or(0));
+        .min(port_int(t, snap, count).unwrap_or(0));
     let (nb, pb) = (st.u32(buf.n64).unwrap_or(0), p32(snap, buf.port));
-    if n > 0 && nb != 0 && pb != 0 && port_int(snap, "gEnvFxMode") == Some(mode) {
+    if n > 0 && nb != 0 && pb != 0 && port_int(t, snap, "gEnvFxMode") == Some(mode) {
         tr.region(nb, n as u32 * size, pb);
         report.envfx = Some((nb, pb, n as u32));
     }
@@ -870,12 +910,13 @@ fn learn_surfaces(
     report: &mut MupenLoadReport,
     fresh: Option<(u32, u32, u32, u32)>,
 ) -> Option<Surfaces> {
-    let n_pool = st.u32(n64_only("sSurfacePool")?)?;
-    let n_nodes = st.u32(n64_only("sSurfaceNodePool")?)?;
+    let t = tr.t;
+    let n_pool = st.u32(n64_only(t, "sSurfacePool")?)?;
+    let n_nodes = st.u32(n64_only(t, "sSurfaceNodePool")?)?;
     let get = |name: &str| {
         (
             n64_int(st, name).unwrap_or(0) as u32,
-            port_int(snap, name).unwrap_or(0) as u32,
+            port_int(t, snap, name).unwrap_or(0) as u32,
         )
     };
     let (n_static, p_static_count) = get("gNumStaticSurfaces");
@@ -886,7 +927,7 @@ fn learn_surfaces(
     // The port's static pools hold what loading the area made. Its
     // gNumStaticSurfaces can count a few more (allocations made while the
     // area loaded), so the pools, not the counters, say how many there are.
-    let pool = |name| p32(snap, port_only(name).unwrap_or(0));
+    let pool = |name| p32(snap, t.port_only(name).unwrap_or(0));
     let mut port_surfaces = pool_items(snap, pool("sStaticSurfacePool"), 48, u32::MAX);
     let mut port_nodes = pool_items(snap, pool("sStaticSurfaceNodePool"), 8, u32::MAX);
     let (p_static, p_static_nodes) = (port_surfaces.len() as u32, port_nodes.len() as u32);
@@ -932,7 +973,7 @@ fn learn_surfaces(
             fields.extend_from_slice(&(count * item).to_le_bytes());
             fields.extend_from_slice(&(count * item).to_le_bytes());
             writes.push((pool_at, fields));
-            if let Some(v) = var(all) {
+            if let Some(v) = t.var(all) {
                 writes.push((
                     v.port,
                     (stat + count).to_le_bytes()[..v.size as usize].to_vec(),
@@ -985,8 +1026,9 @@ fn learn_objects(
     snap: &[u8],
     report: &mut MupenLoadReport,
 ) -> Vec<(u32, u32, u32)> {
+    let t = tr.t;
     let mut heap = Vec::new();
-    let Some((n_pool, p_pool, _)) = super::translate::target_by_name("gObjectPool") else {
+    let Some((n_pool, p_pool, _)) = t.target_by_name("gObjectPool") else {
         return heap;
     };
     for i in 0..POOL_CAPACITY {
@@ -1021,7 +1063,7 @@ fn learn_objects(
         {
             tr.pair(n(OBJ_CUR_ANIM), p(OBJ_CUR_ANIM));
         }
-        if let Some((size, _)) = named("SpawnInfo")
+        if let Some((size, _)) = t.named("SpawnInfo")
             && tr.lookup(n(OBJ_SPAWN_INFO)).is_none()
         {
             tr.region(n(OBJ_SPAWN_INFO), size, p(OBJ_SPAWN_INFO));
@@ -1051,9 +1093,10 @@ fn learn_objects(
 /// found in the port by their contents, so that the start field and the
 /// current waypoint field both translate, whatever the port's slot holds.
 fn learn_path(tr: &mut Translator, st: &MupenState, snap: &[u8], no: u32, nb: u32) {
+    let t = tr.t;
     let start = st.u32(no + 0x88 + 4 * WAYPOINT_START_SLOT).unwrap_or(0);
     if !super::layout::looks_like_pointer(start)
-        || !bhv_name(tr, nb).is_some_and(|b| super::tables::PATH_BEHAVIORS.contains(&b))
+        || !bhv_name(tr, nb).is_some_and(|b| t.path_behaviors.contains(&b))
     {
         return;
     }
@@ -1109,14 +1152,15 @@ const CHAIN_SEGMENT_SIZE: u32 = 0x14;
 /// The name of the behavior script at N64 address `bhv`.
 fn bhv_name(tr: &Translator, bhv: u32) -> Option<&'static str> {
     let seg = tr.virtual_to_segmented(bhv)?;
-    TARGETS.iter().find(|t| t.0 == seg).map(|t| t.3)
+    tr.t.targets.iter().find(|t| t.0 == seg).map(|t| t.3)
 }
 
 /// Mario's animation is loaded into a buffer from a table (the N64 by DMA
 /// from ROM, the port by copying): load the one the state has loaded, the way
 /// `load_patchable_table` and `set_mario_animation` do.
 fn fix_mario_animation(st: &MupenState, mem: &mut [u8], report: &mut MupenLoadReport) {
-    let Some(v) = var("gMarioAnimsBuf") else {
+    let t = st.tables();
+    let Some(v) = t.var("gMarioAnimsBuf") else {
         return;
     };
     let rd = |m: &[u8], a: u32| p32(m, a);

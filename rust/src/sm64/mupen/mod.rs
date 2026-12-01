@@ -1,35 +1,64 @@
 //! Mupen64 savestates (`.st`): parsing them ([`MupenState`], `st.rs`) and
-//! loading the game state they hold into a port game (`load.rs`).
+//! loading the game state they hold into a port game (`load.rs`). States of
+//! the US and the JP ROM load into a game of the same version, each with its
+//! own tables (`set.rs`).
 
 mod layout;
 mod load;
+mod set;
 mod st;
 #[rustfmt::skip]
 mod tables;
+#[rustfmt::skip]
+mod tables_jp;
 mod translate;
 
-pub use load::MupenLoadReport;
-pub use st::{Compression, MupenFormat, MupenState, RDRAM_SIZE, RrMovie, US_ROM_MD5};
+use crate::RomVersion;
 
-/// The variables [`crate::SM64Game::load_mupen_state`] copies, as (name, port
-/// address, size): for checking a loaded game against another one.
+pub use load::MupenLoadReport;
+pub use st::{Compression, JP_ROM_MD5, MupenFormat, MupenState, RDRAM_SIZE, RrMovie, US_ROM_MD5};
+
+/// The variables [`crate::SM64Game::load_mupen_state`] copies into a US
+/// game, as (name, port address, size): for checking a loaded game against
+/// another one. [`copied_variables_for`] for either version.
 pub fn copied_variables() -> Vec<(&'static str, u32, u32)> {
-    tables::VARS
+    copied_variables_for(RomVersion::Us)
+}
+
+/// [`copied_variables`] of a `version` game.
+pub fn copied_variables_for(version: RomVersion) -> Vec<(&'static str, u32, u32)> {
+    set::for_version(version)
+        .vars
         .iter()
         .filter(|v| v.copy)
         .map(|v| (v.name, v.port, v.size))
         .collect()
 }
 
-/// The port address and size of a variable both builds have, by name.
+/// The port address and size of a variable both US builds have, by name.
+/// [`port_variable_for`] for either version.
 pub fn port_variable(name: &str) -> Option<(u32, u32)> {
-    layout::var(name).map(|v| (v.port, v.size))
+    port_variable_for(RomVersion::Us, name)
 }
 
-/// Every variable both builds have (copied or not), as (name, port address,
-/// size, copied): for diagnostics.
+/// [`port_variable`] in a `version` game.
+pub fn port_variable_for(version: RomVersion, name: &str) -> Option<(u32, u32)> {
+    set::for_version(version)
+        .var(name)
+        .map(|v| (v.port, v.size))
+}
+
+/// Every variable both US builds have (copied or not), as (name, port
+/// address, size, copied): for diagnostics. [`all_variables_for`] for either
+/// version.
 pub fn all_variables() -> Vec<(&'static str, u32, u32, bool)> {
-    tables::VARS
+    all_variables_for(RomVersion::Us)
+}
+
+/// [`all_variables`] of a `version` game.
+pub fn all_variables_for(version: RomVersion) -> Vec<(&'static str, u32, u32, bool)> {
+    set::for_version(version)
+        .vars
         .iter()
         .map(|v| (v.name, v.port, v.size, v.copy))
         .collect()
