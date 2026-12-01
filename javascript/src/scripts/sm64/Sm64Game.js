@@ -59,7 +59,14 @@ class Sm64VisualEngine {
         } catch (e) {
             console.warn("sm64: portable states are unavailable:", e);
         }
-        return new Sm64VisualEngine(game, memory, wasm, translator, codeId);
+        const engine = new Sm64VisualEngine(game, memory, wasm, translator, codeId);
+        // The game as booted: a portable state is loaded into this (see load_portable_state).
+        try {
+            if (translator) engine._bootState = engine.save_state();
+        } catch (e) {
+            console.warn("sm64: no boot snapshot:", e);
+        }
+        return engine;
     }
 
     mem_view(pointer, length) {
@@ -225,6 +232,11 @@ class Sm64VisualEngine {
     load_portable_state(bytes) {
         const t = this._translator();
         const info = portableInfo(bytes);
+        // Load into the game as booted, not into one that has played: the translation keeps the
+        // target's heap and allocates the state's blocks in it, and a heap holding a level's
+        // data ends in a corrupted heap (abort() a few frames later, or textures drawn black).
+        // Restoring the boot snapshot is a plain copy of this game's own memory.
+        if (this._bootState) this.load_state(this._bootState);
         const exports = this.wasm.exports;
         const r = t.loadState(bytes, this.memory.buffer, BUILD_VISUAL, (n) => exports.malloc(n));
         const mem = new Uint8Array(this.memory.buffer);

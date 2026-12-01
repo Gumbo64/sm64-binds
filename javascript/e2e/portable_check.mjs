@@ -43,7 +43,7 @@ const server = await createServer({
   logLevel: 'error',
 });
 await server.listen();
-const browser = await chromium.launch({ args: ['--no-sandbox', '--disable-dev-shm-usage', '--use-angle=swiftshader-webgl', '--enable-unsafe-swiftshader'] });
+const browser = await chromium.launch({ args: ['--no-sandbox', '--disable-dev-shm-usage', '--use-angle=swiftshader-webgl', '--enable-unsafe-swiftshader', '--enable-features=WebAssemblyUnlimitedSyncCompilation'] });
 const open = async () => {
   const page = await browser.newPage();
   page.on('pageerror', (e) => console.log('pageerror', e.message));
@@ -134,6 +134,46 @@ try {
       const first = a.findIndex((x, i) => JSON.stringify(x) !== JSON.stringify(b[i]));
       console.log(`rewind at ${f} (${(b64.length * 0.75) | 0} bytes): ${first < 0 ? 'identical' : 'DIFFERS at frame +' + (first + 1)}`);
       at = f + K;
+    }
+  } else if (mode === 'render') {
+    // What the viewer's headless seek shows: at each frame, (a) the rendering build played
+    // there and K frames on, (b) a fresh rendering build loading the headless build's portable
+    // state of that frame, then the same K frames, (c) the rendering build reloading its own
+    // export (no cross-build translation). Canvas screenshots in <dir>: a_/b_/c_<frame>.png.
+    const [dir, k, ...frames] = rest;
+    const K = Number(k);
+    fs.mkdirSync(dir, { recursive: true });
+    const shot = (page, name) => page.locator('#canvas').screenshot({ path: path.join(dir, name) });
+    for (const f of frames.map(Number).sort((a, b) => a - b)) {
+      const a = await open();
+      await play(a, 0, f);
+      const own = await a.evaluate(() => window.vExport());
+      await play(a, f, f + K);
+      await shot(a, `a_${f}.png`);
+      try {
+        const ci = await a.evaluate((b) => window.vLoad(b), own);
+        await play(a, f, f + K);
+        await shot(a, `c_${f}.png`);
+        console.log(`render at ${f}: own reload ${JSON.stringify(ci)}`);
+      } catch (e) {
+        console.log(`render at ${f}: own reload FAILED: ${e.message.split('\n')[0]}`);
+      }
+      await a.close();
+      const b = await open();
+      // Like the viewer: the rendering build has played elsewhere first (PRE frames, env).
+      const pre = Number(process.env.PRE || 0);
+      // RESET=1: back to the engine's own power-on snapshot before loading (the fix under test).
+      if (process.env.RESET === '1') await b.evaluate(() => window.vSnapshot());
+      if (pre) await play(b, 0, pre);
+      if (process.env.RESET === '1') await b.evaluate(() => window.vRestore());
+      await b.evaluate(() => window.hInit());
+      for (let at = 0; at < f; at += 2000) await b.evaluate((fl) => window.hStep(fl), slice(at, Math.min(2000, f - at)));
+      const hp = await b.evaluate(() => window.hExport());
+      const info = await b.evaluate((x) => window.vLoad(x), hp);
+      await play(b, f, f + K);
+      await shot(b, `b_${f}.png`);
+      await b.close();
+      console.log(`render at ${f}: headless load ${JSON.stringify(info)}`);
     }
   } else {
     console.log('usage: see the header of this file');

@@ -8,4 +8,20 @@ version = "2.0.1"
 
 [[patch.unused]]
 name = "sm64-binds"
-version = "2.0.1"
+version = "2.3.0"
+
+[[patch.unused]]
+name = "obrrt-core"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "obrrt-objectives"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "obrrt-search"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "obrrt-spec"
+version = "0.1.0"

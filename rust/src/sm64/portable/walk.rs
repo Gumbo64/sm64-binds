@@ -304,6 +304,12 @@ struct Walk<'a> {
     queue: Vec<usize>,
     /// Pointers in this address range are not followed (the display list pool).
     skip: Vec<(u32, u32)>,
+    /// Live `MainPoolBlock` addresses on `sPoolListHeadL`, so stale pool
+    /// pointers (like `sMemPoolForGoddard` after the intro or `gDisplayListHeap`
+    /// after a frame) are not walked onto unrelated reused heap memory.
+    main_pool_blocks: HashSet<u32>,
+    /// Function table index of `alloc_only_pool_release_handler` in `build`.
+    alloc_only_release: Option<u32>,
     found_by: Vec<(Slot, u32)>,
     bad_nodes: Vec<(u32, u16)>,
 }
@@ -411,6 +417,29 @@ impl<'a> Walk<'a> {
         }
     }
 
+    /// Whether a typed pool pointer refers to a pool that has already been freed
+    /// (not on `sPoolListHeadL`): e.g. `sMemPoolForGoddard` after the intro, or
+    /// `gDisplayListHeap` after `geo_process_root` frees it. Following such a
+    /// dangling pointer applies a pool layout onto unrelated reused heap memory
+    /// (corrupting it when `AllocOnlyPool::inDrawArena` is cleared).
+    fn is_stale_pool(&self, pid: u16, addr: u32) -> bool {
+        if addr == 0 {
+            return false;
+        }
+        match POINTEES[pid as usize] {
+            "MemoryPool" => !(addr >= 12
+                && self.main_pool_blocks.contains(&(addr - 12))
+                && rd(self.mem, addr - 4) == Some(0)),
+            "AllocOnlyPool" => !(addr >= 12
+                && self.main_pool_blocks.contains(&(addr - 12))
+                && self.alloc_only_release.is_some()
+                && rd(self.mem, addr - 4) == self.alloc_only_release),
+            "MainPoolBlock" => !self.main_pool_blocks.contains(&addr),
+            "MainPoolState" => !(addr >= 12 && self.main_pool_blocks.contains(&(addr - 12))),
+            _ => false,
+        }
+    }
+
     fn process(&mut self, ri: usize) {
         let Region {
             addr,
@@ -454,7 +483,7 @@ impl<'a> Walk<'a> {
             }
             let Some(v) = rd(self.mem, a) else { continue };
             if let K::Ptr(pid) = k
-                && is_render_list(pid)
+                && (is_render_list(pid) || self.is_stale_pool(pid, v))
             {
                 continue;
             }
@@ -579,11 +608,34 @@ pub fn walk(mem: &[u8], build: Build) -> Result<Walked, String> {
     walk_unchecked(mem, build)
 }
 
+fn collect_main_pool_blocks(mem: &[u8], build: Build) -> HashSet<u32> {
+    let mut out = HashSet::new();
+    let Some(i) = VARS.iter().position(|v| v.0.ends_with(":sPoolListHeadL")) else {
+        return out;
+    };
+    let Some(mut b) = rd(mem, var_addr(build, i).0) else {
+        return out;
+    };
+    for _ in 0..100_000 {
+        if b == 0 || !out.insert(b) {
+            break;
+        }
+        let Some(prev) = rd(mem, b) else { break };
+        b = prev;
+    }
+    out
+}
+
 /// [`walk`] of a state that may be unsupported: what the game's own blocks
 /// are, to reuse them.
 #[allow(clippy::needless_range_loop)]
 pub fn walk_unchecked(mem: &[u8], build: Build) -> Result<Walked, String> {
     let chunks = heap_chunks(mem, build)?;
+    let main_pool_blocks = collect_main_pool_blocks(mem, build);
+    let alloc_only_release = FNS
+        .iter()
+        .find(|f| f.2 == "alloc_only_pool_release_handler")
+        .map(|f| if build == Build::Headless { f.0 } else { f.1 } as u32);
     let mut w = Walk {
         build,
         mem,
@@ -597,6 +649,8 @@ pub fn walk_unchecked(mem: &[u8], build: Build) -> Result<Walked, String> {
             .iter()
             .map(|&p| (p, p + 16))
             .collect(),
+        main_pool_blocks,
+        alloc_only_release,
         found_by: Vec::new(),
         bad_nodes: Vec::new(),
     };
@@ -712,7 +766,7 @@ pub fn walk_unchecked(mem: &[u8], build: Build) -> Result<Walked, String> {
             }
             let Some(v) = rd(mem, a) else { continue };
             if let K::Ptr(pid) = k
-                && is_render_list(pid)
+                && (is_render_list(pid) || w.is_stale_pool(pid, v))
             {
                 let off = (a - r.addr + r.off) as usize;
                 let buf = match r.slot {
