@@ -15,15 +15,24 @@ __all__ = [
     "GameState",
     "SM64Game",
     "SM64GameGenerator",
+    "ROM_HASHES",
     "check_hash",
+    "detect_rom_version",
     "read_only_memory",
     "rom_to_wasm_bytes",
     "unzip_bytes",
     "xor_bytes",
 ]
 
-#: SHA-1 of a US ``.z64`` ROM, which is the only region this package supports.
+#: SHA-1 of a US ``.z64`` ROM.
 ROM_HASH = "9bef1128717f958171a4afac3ed78ee2bb4e86ce"
+
+#: SHA-1 of each supported ``.z64`` ROM, by game version: the US release and
+#: the Japanese 1.0 release. Each version runs its own build of the game.
+ROM_HASHES = {
+    "us": ROM_HASH,
+    "jp": "8a20a5c83d6ceb0f0506cfc9fa20d8f438cafe51",
+}
 
 #: Linear memory is not one mutable region but two, with the game's constant
 #: data between them. For the build this package ships::
@@ -148,8 +157,14 @@ class GameState:
 
 
 def check_hash(data: bytes) -> bool:
-    """Checks that ``data`` is the supported US ``.z64`` ROM."""
+    """Checks that ``data`` is the US ``.z64`` ROM."""
     return hashlib.sha1(data).hexdigest() == ROM_HASH
+
+
+def detect_rom_version(data: bytes):
+    """``"us"`` or ``"jp"`` for a supported ``.z64`` ROM (by SHA-1), else ``None``."""
+    sha1 = hashlib.sha1(data).hexdigest()
+    return next((v for v, h in ROM_HASHES.items() if h == sha1), None)
 
 
 def unzip_bytes(zipped_bytes: bytes) -> bytes:
@@ -177,12 +192,20 @@ def xor_bytes(data: bytes, key: bytes) -> bytes:
     return result.to_bytes(len(data), "little")
 
 
-_XOR_PATH = os.path.join(os.path.dirname(__file__), "pkg", "sm64_headless.us.wasm.zip.xor")
+def _xor_path(version: str) -> str:
+    return os.path.join(os.path.dirname(__file__), "pkg", f"sm64_headless.{version}.wasm.zip.xor")
 
 
-def rom_to_wasm_bytes(rom_bytes: bytes) -> bytes:
-    """Recombines the distributed XOR payload with the ROM and unzips it."""
-    with open(_XOR_PATH, "rb") as f:
+_XOR_PATH = _xor_path("us")
+
+
+def rom_to_wasm_bytes(rom_bytes: bytes, version=None) -> bytes:
+    """Recombines the distributed XOR payload of ``version`` (``"us"`` or
+    ``"jp"``; by default the ROM's, or US for any other file) with the ROM
+    and unzips it."""
+    if version is None:
+        version = detect_rom_version(rom_bytes) or "us"
+    with open(_xor_path(version), "rb") as f:
         xor_data = f.read()
     return unzip_bytes(xor_bytes(xor_data, rom_bytes))
 
@@ -251,22 +274,25 @@ def _base_address(memory, store) -> int:
 class SM64Game:
     """A single playable instance of the game."""
 
-    def __init__(self, wasm_bytes):
+    def __init__(self, wasm_bytes, version="us"):
         engine = Engine()
         module = Module(engine, wasm_bytes)
-        self._init(engine, module, read_only_memory(wasm_bytes))
+        self._init(engine, module, read_only_memory(wasm_bytes), version)
 
     @classmethod
-    def from_module(cls, engine, module, read_only):
+    def from_module(cls, engine, module, read_only, version="us"):
         """Instantiates from an already compiled module (much faster).
 
-        ``read_only`` is the module's :func:`read_only_memory`.
+        ``read_only`` is the module's :func:`read_only_memory`, ``version``
+        the game version it was built for (``"us"`` or ``"jp"``).
         """
         game = cls.__new__(cls)
-        game._init(engine, module, read_only)
+        game._init(engine, module, read_only, version)
         return game
 
-    def _init(self, engine, module, read_only):
+    def _init(self, engine, module, read_only, version="us"):
+        #: The game version: ``"us"`` or ``"jp"``.
+        self.version = version
         self.engine = engine
         self.module = module
         #: The constant part of linear memory: see :func:`read_only_memory`.
@@ -292,6 +318,10 @@ class SM64Game:
         self._get_game_state = exports["get_game_state"]
 
         exports["main_func"](self.store)
+
+    def get_version(self) -> str:
+        """Which version of the game this is: ``"us"`` or ``"jp"``."""
+        return self.version
 
     # -----------------------------
     # Game stepping and state
@@ -353,8 +383,10 @@ class SM64GameGenerator:
     """Compiles the WASM module once so that every :class:`SM64Game` it
     creates is a cheap instantiation of shared, immutable code."""
 
-    def __init__(self, wasm_bytes):
+    def __init__(self, wasm_bytes, version="us"):
         self.wasm_bytes = wasm_bytes
+        #: The game version its WASM was built for: ``"us"`` or ``"jp"``.
+        self.version = version
         self.engine = Engine()
         self.module = Module(self.engine, wasm_bytes)
         #: The constant part of its games' memory: see :func:`read_only_memory`.
@@ -369,18 +401,28 @@ class SM64GameGenerator:
 
     @staticmethod
     def new(rom_bytes):
-        """Builds a generator from a US ``.z64`` ROM (8.00 MB, big endian)."""
-        if not check_hash(rom_bytes):
-            raise ValueError("Invalid ROM. Should be US z64 (8MB).")
-        return SM64GameGenerator(rom_to_wasm_bytes(rom_bytes))
+        """Builds a generator from a ``.z64`` ROM (8.00 MB, big endian): the
+        US or the Japanese 1.0 release, told apart by SHA-1, each with its
+        own build of the game (:meth:`get_version`)."""
+        version = detect_rom_version(rom_bytes)
+        if version is None:
+            raise ValueError(
+                "Invalid ROM. Should be a US (SHA-1 {us}) or Japanese 1.0 (SHA-1 {jp}) "
+                "copy, in z64 format (8MB).".format(**ROM_HASHES)
+            )
+        return SM64GameGenerator(rom_to_wasm_bytes(rom_bytes, version), version)
 
     @staticmethod
     def from_file(path):
         with open(path, "rb") as f:
             return SM64GameGenerator.new(f.read())
 
+    def get_version(self) -> str:
+        """Which version of the game its games are: ``"us"`` or ``"jp"``."""
+        return self.version
+
     def create_game(self) -> SM64Game:
-        return SM64Game.from_module(self.engine, self.module, self.read_only)
+        return SM64Game.from_module(self.engine, self.module, self.read_only, self.version)
 
     # -----------------------------
     # Copying a game state

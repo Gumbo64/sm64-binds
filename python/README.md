@@ -5,8 +5,18 @@ Mario 64 binds for Python.
 This is the Python version of [sm64-binds](https://github.com/Gumbo64/sm64-binds)
 
 To avoid shipping copyrighted ROM data, the WASM module is distributed XOR'd
-against a US `.z64` ROM and recombined at runtime. The ROM is required: a US
-`z64` copy, exactly 8.00 MB.
+against its ROM and recombined at runtime. The ROM is required, as a `z64`
+copy (8.00 MB) of either supported release, each with its own build of the
+game:
+
+| Version | SHA-1 |
+| --- | --- |
+| `"us"`: Super Mario 64 (USA) | `9bef1128717f958171a4afac3ed78ee2bb4e86ce` |
+| `"jp"`: Super Mario 64 (Japan) 1.0 | `8a20a5c83d6ceb0f0506cfc9fa20d8f438cafe51` |
+
+The version is detected from the ROM: `generator.get_version()` and
+`game.get_version()` return `"us"` or `"jp"`, and `detect_rom_version(bytes)`
+checks a file without loading it.
 
 ## Install
 
