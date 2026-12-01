@@ -222,25 +222,9 @@ impl SM64Game {
     /// build the tables were made for.
     /// [`MupenLoadReport`] says what could not be translated.
     pub fn load_mupen_state(&mut self, st: &MupenState) -> Result<MupenLoadReport> {
-        let version = self.get_version();
         let mut report = MupenLoadReport::default();
-        match st.rom_version() {
-            Some(v) if v != version => bail!(
-                "the state is from the {v} ROM (MD5 {}), this game is {version}",
-                st.rom_md5
-            ),
-            Some(_) => {}
-            // A state of an unknown ROM loads into a US game as before, as
-            // US; the JP tables are only for JP states.
-            None if version == RomVersion::Us => report.notes.push(format!(
-                "state is for ROM MD5 {}, not the US ROM",
-                st.rom_md5
-            )),
-            None => bail!(
-                "the state is for ROM MD5 {}, not the {version} ROM ({})",
-                st.rom_md5,
-                version.rom_md5()
-            ),
+        if let Some(note) = self.check_mupen_rom(st)? {
+            report.notes.push(note);
         }
         let t = st.tables();
         let id: String = self.build_id.iter().map(|b| format!("{b:02x}")).collect();
@@ -483,6 +467,30 @@ impl SM64Game {
 }
 
 impl SM64Game {
+    /// Whether a state of `st`'s ROM can go into this game: one of the other
+    /// version's ROM never can; one of an unknown ROM (a hack, a byte-swapped
+    /// dump) only into a US game, read as US (the returned note says so), as
+    /// the JP tables are only for JP states.
+    fn check_mupen_rom(&self, st: &MupenState) -> Result<Option<String>> {
+        let version = self.get_version();
+        match st.rom_version() {
+            Some(v) if v != version => bail!(
+                "the state is from the {v} ROM (MD5 {}), this game is {version}",
+                st.rom_md5
+            ),
+            Some(_) => Ok(None),
+            None if version == RomVersion::Us => Ok(Some(format!(
+                "state is for ROM MD5 {}, not the US ROM",
+                st.rom_md5
+            ))),
+            None => bail!(
+                "the state is for ROM MD5 {}, not the {version} ROM ({})",
+                st.rom_md5,
+                version.rom_md5()
+            ),
+        }
+    }
+
     /// `size` bytes from the game's own malloc (its exported `malloc`).
     fn malloc(&mut self, size: u32) -> Result<u32> {
         let (store, exports) = self.parts_mut();
@@ -502,13 +510,8 @@ impl SM64Game {
     /// (a fade, an area change) it plays on with no input until that ends.
     /// Returns the frames played: 0 if the game was already there.
     pub fn warp_to_mupen_area(&mut self, st: &MupenState, max_frames: u32) -> Result<u32> {
-        let version = self.get_version();
-        if let Some(v) = st.rom_version()
-            && v != version
-        {
-            bail!("the state is from the {v} ROM, this game is {version}");
-        }
-        let t = super::set::for_version(version);
+        self.check_mupen_rom(st)?;
+        let t = super::set::for_version(self.get_version());
         let (Some(level), Some(area)) = (st.level(), st.area()) else {
             bail!("state has no level/area");
         };

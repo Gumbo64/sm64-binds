@@ -380,3 +380,24 @@ fn a_jp_mupen_state_is_refused_by_a_us_game() {
             .is_err()
     );
 }
+
+#[test]
+fn a_mupen_state_of_an_unknown_rom_is_refused_by_a_jp_game() {
+    let generator = jp_or_skip!();
+    // A state of another ROM (a byte-swapped .n64 dump has another MD5): its
+    // level and area would be read with the US tables, so neither loading it
+    // nor warping to it is done in a JP game.
+    let mut st = jp_mupen_state_in_bob();
+    st.rom_md5 = "0123456789abcdef0123456789abcdef".to_string();
+    assert_eq!(st.rom_version(), None);
+    let mut game = generator.create_game().unwrap();
+    for _ in 0..10 {
+        game.step_game(GamePad::default()).unwrap();
+    }
+    let before = game.save_state();
+    let err = game.load_mupen_state(&st).unwrap_err().to_string();
+    assert!(err.contains("not the jp ROM"), "{err}");
+    let err = game.warp_to_mupen_area(&st, 10).unwrap_err().to_string();
+    assert!(err.contains("not the jp ROM"), "{err}");
+    assert_eq!(game.save_state(), before);
+}
