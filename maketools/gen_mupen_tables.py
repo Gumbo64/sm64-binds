@@ -481,6 +481,149 @@ def behaviors_using(fields, behavior_files_only=False):
     return {b: m for b, m in masks.items() if m}
 
 
+# Object field types (include/object_fields.h) that hold pointers, and those
+# that hold numbers.
+POINTER_FIELD_KINDS = ("ANIMS", "WAYPOINT", "OBJ", "SURFACE", "VPTR", "CVPTR", "S16P", "S32P", "CHAIN_SEGMENT")
+NUMBER_FIELD_KINDS = ("U32", "S32", "S16", "F32")
+
+
+def _c_definitions(text):
+    """Top-level definitions in C source `text` (comments stripped): {name:
+    identifiers in it} for functions and initialized variables (arrays of
+    function pointers, handler tables)."""
+    out = {}
+    depth = 0
+    start = 0  # where the current top-level header starts
+    body_start = None
+    header = ""
+    i = 0
+    n = len(text)
+    while i < n:
+        c = text[i]
+        if c == '"' or c == "'":
+            j = i + 1
+            while j < n and text[j] != c:
+                j += 2 if text[j] == "\\" else 1
+            i = j + 1
+            continue
+        if c == "{":
+            if depth == 0:
+                header = text[start:i]
+                body_start = i
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0 and body_start is not None:
+                body = text[body_start:i]
+                name = None
+                h = header.strip()
+                if "=" in h:
+                    lhs = h.split("=")[0]
+                    m = re.search(r"(\w+)\s*\[", lhs) or re.search(r"(\w+)\s*$", lhs)
+                    name = m.group(1) if m else None
+                else:
+                    m = re.search(r"\b(\w+)\s*\((?:[^()]|\([^()]*\))*\)\s*$", h)
+                    name = m.group(1) if m else None
+                if name:
+                    out.setdefault(name, set()).update(re.findall(r"\b[A-Za-z_]\w*\b", body))
+                body_start = None
+                start = i + 1
+        elif c == ";" and depth == 0:
+            start = i + 1
+        i += 1
+    return out
+
+
+def object_field_kinds():
+    """{field name: (slot, kind)} for every named object field."""
+    fields = {}
+    for line in open(os.path.join(PORT, "include", "object_fields.h")):
+        m = re.match(r"#define\s+/\*0x[0-9A-Fa-f]+\*/\s+(o\w+)\s+OBJECT_FIELD_(\w+?)\((0x[0-9A-Fa-f]+)", line)
+        if m:
+            fields[m.group(1)] = (int(m.group(3), 16), m.group(2))
+    return fields
+
+
+def behavior_field_slots():
+    """{behavior name: (pointer slots, number slots)}: the object field slots
+    the behavior's code uses for fields declared as pointers, and for fields
+    declared as numbers (include/object_fields.h). A behavior's code is its
+    script (data/behavior_data.c) and every function reachable from it: the
+    script's native functions, what they call or name (action tables and
+    handler tables are followed), and the macros they use, through scripts it
+    jumps to. Static functions with the same name are taken together. A
+    slot can be in both masks (two of the behavior's fields share it)."""
+    fields = object_field_kinds()
+    defs = {}
+
+    def add(name, ids):
+        defs.setdefault(name, set()).update(ids)
+
+    files = []
+    for d in ("src/game", "src/engine"):
+        for root, _, names in os.walk(os.path.join(PORT, d)):
+            files += [os.path.join(root, f) for f in names if f.endswith((".c", ".h"))]
+    files += [os.path.join(PORT, "include", f) for f in os.listdir(os.path.join(PORT, "include"))
+              if f.endswith(".h") and f != "object_fields.h"]
+    for path in sorted(files):
+        raw = open(path, errors="replace").read()
+        text = re.sub(r"/\*.*?\*/", " ", raw, flags=re.S)
+        text = re.sub(r"//[^\n]*", " ", text)
+        text = text.replace("\\\n", " ")
+        for m in re.finditer(r"^\s*#\s*define\s+(\w+)(?:\([^)]*\))?(.*)$", text, re.M):
+            add(m.group(1), re.findall(r"\b[A-Za-z_]\w*\b", m.group(2)))
+        text = re.sub(r"^\s*#.*$", " ", text, flags=re.M)
+        if path.endswith(".c"):
+            for name, ids in _c_definitions(text).items():
+                add(name, ids)
+    scripts = {}
+    jumps = {}
+    text = open(os.path.join(PORT, "data", "behavior_data.c")).read()
+    for m in re.finditer(r"const BehaviorScript (bhv\w+)\[\] = \{(.*?)\};", text, re.S):
+        scripts[m.group(1)] = set(re.findall(r"\b[A-Za-z_]\w*\b", m.group(2)))
+        jumps[m.group(1)] = set(re.findall(r"\b(?:GOTO|CALL)\((bhv\w+)", m.group(2)))
+    for name in scripts:
+        defs.pop(name, None)  # the scripts' symbols as C sees them (extern declarations)
+    out = {}
+    for bhv in scripts:
+        # The scripts that run on the object: this one and those it jumps to.
+        # Code that names another script spawns an object running it, so
+        # scripts are only followed through GOTO and CALL.
+        own = {bhv}
+        todo = [bhv]
+        while todo:
+            for x in jumps.get(todo.pop(), ()):
+                if x in scripts and x not in own:
+                    own.add(x)
+                    todo.append(x)
+        seen = set()
+        todo = []
+        for sc in own:
+            for x in scripts[sc]:
+                if x in defs and x not in seen:
+                    seen.add(x)
+                    todo.append(x)
+        while todo:
+            for x in defs.get(todo.pop(), ()):
+                if x not in seen and x in defs:
+                    seen.add(x)
+                    todo.append(x)
+        used = set()
+        for sc in own:
+            used |= scripts[sc]
+        for x in seen:
+            used |= defs[x]
+        ptr = num = 0
+        for f in used & fields.keys():
+            slot, kind = fields[f]
+            if kind in POINTER_FIELD_KINDS:
+                ptr |= 1 << slot
+            elif kind in NUMBER_FIELD_KINDS:
+                num |= 1 << slot
+        out[bhv] = (ptr, num)
+    return out
+
+
 def object_fields(kind):
     fields = {}
     for line in open(os.path.join(PORT, "include", "object_fields.h")):
@@ -637,11 +780,25 @@ def main():
     w("];")
     w("")
     pointer_mask = 0
-    for kind in ("ANIMS", "WAYPOINT", "OBJ", "SURFACE", "VPTR", "CVPTR", "S16P", "S32P", "CHAIN_SEGMENT"):
-        for slot in object_fields(kind).values():
+    number_mask = 0
+    for slot, kind in object_field_kinds().values():
+        if kind in POINTER_FIELD_KINDS:
             pointer_mask |= 1 << slot
+        elif kind in NUMBER_FIELD_KINDS:
+            number_mask |= 1 << slot
+    shared = pointer_mask & number_mask
     w("/// Object field slots some behavior keeps a pointer in (by their declared types).")
     w(f"pub const POINTER_SLOTS: u128 = {pointer_mask:#x};")
+    w("/// Object field slots only pointers are declared in: always a pointer.")
+    w(f"pub const ALWAYS_POINTER_SLOTS: u128 = {pointer_mask & ~number_mask:#x};")
+    w("/// For the slots that hold a pointer in some fields and a number in others, what each")
+    w("/// behavior's code uses them as: (name, slots it uses as pointers, slots it uses as")
+    w("/// numbers), sorted by name. See behavior_field_slots in maketools/gen_mupen_tables.py.")
+    w("pub static BHV_SLOTS: &[(&str, u128, u128)] = &[")
+    for name, (ptr, nums) in sorted(behavior_field_slots().items()):
+        if (ptr | nums) & shared:
+            w(f'    ("{name}", {ptr & shared:#x}, {nums & shared:#x}),')
+    w("];")
     w("")
     waypoints = object_fields("WAYPOINT")
     path_users = behaviors_using({f: waypoints[f] for f in WAYPOINT_FIELDS}, behavior_files_only=True)

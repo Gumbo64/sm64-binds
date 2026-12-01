@@ -430,9 +430,20 @@ def main():
 
     # --- object slots ------------------------------------------------------------------
     pointer_mask = 0
-    for kind in ("ANIMS", "WAYPOINT", "OBJ", "SURFACE", "VPTR", "CVPTR", "S16P", "S32P", "CHAIN_SEGMENT"):
-        for slot in G.object_fields(kind).values():
+    number_mask = 0
+    for slot, kind in G.object_field_kinds().values():
+        if kind in G.POINTER_FIELD_KINDS:
             pointer_mask |= 1 << slot
+        elif kind in G.NUMBER_FIELD_KINDS:
+            number_mask |= 1 << slot
+    # Per behavior, by the headless address of its script.
+    bhv_slots = []
+    for bhv, (ptr, nums) in G.behavior_field_slots().items():
+        sym = syh.get(("data/behavior_data.o", bhv))
+        if sym is None:
+            continue  # not linked (unused, or another version's): no object runs it
+        bhv_slots.append((sym[0], ptr & pointer_mask & number_mask, nums & pointer_mask & number_mask, bhv))
+    bhv_slots.sort()
 
     gm_h = syh[next(k for k in syh if k[0].endswith("dlmalloc.o)") and k[1] == "_gm_")][0]
     gm_v = syv[next(k for k in syv if k[0].endswith("dlmalloc.o)") and k[1] == "_gm_")][0]
@@ -509,6 +520,15 @@ def main():
     w("")
     w("/// Object field slots some behavior keeps a pointer in (by their declared types).")
     w(f"pub const POINTER_SLOTS: u128 = {pointer_mask:#x};")
+    w("/// Object field slots only pointers are declared in: always a pointer.")
+    w(f"pub const ALWAYS_POINTER_SLOTS: u128 = {pointer_mask & ~number_mask:#x};")
+    w("/// Every behavior script, and for the slots that hold a pointer in some fields and a")
+    w("/// number in others, what the behavior's code uses them as: (headless address of the")
+    w("/// script, slots it uses as pointers, slots it uses as numbers, name), sorted by address.")
+    w("pub static BHV_SLOTS: &[(u32, u128, u128, &str)] = &[")
+    for a, ptr, nums, bhv in bhv_slots:
+        w(f'    ({a:#x}, {ptr:#x}, {nums:#x}, "{bhv}"),')
+    w("];")
     w("")
     open(OUT, "w").write("\n".join(out) + "\n")
     print(f"{stats} ; {len(merged)} runs, {len(fns)}/{n_h} functions, {len(L.layouts)} layouts, "
