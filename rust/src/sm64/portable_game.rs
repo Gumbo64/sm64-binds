@@ -4,8 +4,8 @@
 use anyhow::{Error, Result};
 use wasmer::TypedFunction;
 
-use super::SM64Game;
 use super::portable::{self, Build, Portable};
+use super::{RomVersion, SM64Game};
 
 /// What [`SM64Game::load_portable`] did.
 #[derive(Debug, Clone, Default)]
@@ -21,22 +21,34 @@ pub struct PortableLoadReport {
 }
 
 impl SM64Game {
+    /// Which portable [`Build`] this game is: the headless build of its version.
+    pub fn portable_build(&self) -> Build {
+        match self.version {
+            RomVersion::Us => Build::Headless,
+            RomVersion::Jp => Build::HeadlessJp,
+        }
+    }
+
     /// This game's state in portable form: what [`SM64Game::load_portable`]
-    /// of any build loads, so the game goes on identically.
+    /// of any build of the same game version loads, so the game goes on
+    /// identically.
     pub fn export_portable(&self) -> Result<Portable> {
-        self.with_memory(|m| portable::export(m, Build::Headless))
+        let build = self.portable_build();
+        self.with_memory(|m| portable::export(m, build))
             .map_err(Error::msg)
     }
 
-    /// Makes this game the one `state` was exported from, by either build.
+    /// Makes this game the one `state` was exported from, by either build of
+    /// this game's version (a state of the other version is refused).
     ///
     /// The game's variables are overwritten, and its heap blocks are reused
     /// (or, for the ones that do not fit, allocated with the game's `malloc`)
     /// to hold the state's. Display lists, audio output and the like are not
     /// part of a state: the next frame rebuilds them.
     pub fn load_portable(&mut self, state: &Portable) -> Result<PortableLoadReport> {
+        let build = self.portable_build();
         let old = self
-            .with_memory(|m| portable::game_blocks(m, Build::Headless))
+            .with_memory(|m| portable::game_blocks(m, build))
             .map_err(Error::msg)?;
         let addrs = state.place(&old);
         self.load_portable_at(state, addrs)
@@ -50,6 +62,14 @@ impl SM64Game {
         state: &Portable,
         mut addrs: Vec<u32>,
     ) -> Result<PortableLoadReport> {
+        let build = self.portable_build();
+        if state.source.version() != build.version() {
+            return Err(Error::msg(format!(
+                "the portable state is from the {} game, this game is {}",
+                state.source.version(),
+                build.version()
+            )));
+        }
         let sizes = state.chunk_sizes();
         let reused = addrs.iter().filter(|&&a| a != 0).count();
         for (i, a) in addrs.iter_mut().enumerate() {
@@ -65,14 +85,14 @@ impl SM64Game {
                 }
             }
         }
-        let (patches, bad) = state.patches(Build::Headless, &addrs).map_err(Error::msg)?;
+        let (patches, bad) = state.patches(build, &addrs).map_err(Error::msg)?;
         if bad > 0 && std::env::var("SM64_PORTABLE_DEBUG").is_ok() {
             eprintln!(
                 "untranslatable pointers: {:?}",
-                state.untranslatable(Build::Headless, &addrs)
+                state.untranslatable(build, &addrs)
             );
         }
-        let [gen_at, count_at] = Portable::geo_cache();
+        let [gen_at, count_at] = Portable::geo_cache_of(build);
         let (ptr, size) = self.mem_mut();
         let mut bytes = 0;
         for (a, data) in &patches {

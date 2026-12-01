@@ -5,7 +5,8 @@
 //! (`p_alloc` + a copy), calls an entry point, and reads the result back.
 //! Calls return 0 or a count on success and -1 on failure, with the message
 //! at `p_error_ptr`/`p_error_len`. `build` is 0 for the headless build and 1
-//! for the rendering one.
+//! for the rendering one of the US game, 2 and 3 for those of the Japanese
+//! game.
 
 #[path = "../../src/sm64/portable/mod.rs"]
 #[allow(dead_code)]
@@ -34,11 +35,8 @@ fn st() -> &'static mut State {
 }
 
 fn build(b: u32) -> Build {
-    if b == 0 {
-        Build::Headless
-    } else {
-        Build::Visual
-    }
+    // Any other number is the US rendering build, as before JP builds existed.
+    Build::from_code(b).unwrap_or(Build::Visual)
 }
 
 fn fail(e: String) -> i32 {
@@ -81,16 +79,17 @@ pub extern "C" fn p_result_len() -> usize {
 /// Constants: 0 the allocator state's address in `build`, 1 where constant
 /// data ends in `build`, 2 the visual build's texture cache address, 3 its
 /// size, 4 and 5 the headless render walk cache's generation and count
-/// addresses.
+/// addresses (2 to 5 of `build`'s game version).
 #[unsafe(no_mangle)]
 pub extern "C" fn p_const(what: u32, b: u32) -> u32 {
+    let b = build(b);
     match what {
-        0 => Portable::gm(build(b)),
-        1 => Portable::data_start(build(b)),
-        2 => Portable::texture_cache().0,
-        3 => Portable::texture_cache().1,
-        4 => Portable::geo_cache()[0],
-        5 => Portable::geo_cache()[1],
+        0 => Portable::gm(b),
+        1 => Portable::data_start(b),
+        2 => Portable::texture_cache_of(b).0,
+        3 => Portable::texture_cache_of(b).1,
+        4 => Portable::geo_cache_of(b)[0],
+        5 => Portable::geo_cache_of(b)[1],
         _ => 0,
     }
 }
@@ -158,6 +157,13 @@ pub extern "C" fn p_load_begin(
         Err(e) => return fail(e),
     };
     let t = build(target);
+    if p.source.version() != t.version() {
+        return fail(format!(
+            "the state is from the {} game, the target is the {} game",
+            p.source.version(),
+            t.version()
+        ));
+    }
     let old = match portable::game_blocks(m, t) {
         Ok(o) => o,
         Err(e) => return fail(e),

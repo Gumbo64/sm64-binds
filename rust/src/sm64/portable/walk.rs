@@ -8,40 +8,92 @@
 //! function table's indices for function pointers.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::OnceLock;
 
-use super::layout::{K, layout_size, leaves};
-use super::tables::*;
+use super::layout::K;
+use super::set::{self, Tables};
 
 /// Where portable pointers to malloc blocks start.
 pub const HEAP_BASE: u32 = 0x4000_0000;
 
-/// Which of the two builds a memory image or state belongs to.
+/// Which build a memory image or state belongs to: the headless or the
+/// rendering build of a game version. States translate between the two
+/// builds of one version (not between versions: their variables differ).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Build {
     /// `build/us_web_headless`: what nodes, bots and the Rust/Python bindings run.
     Headless,
     /// `build/us_web`: the rendering build the browser runs.
     Visual,
+    /// `build/jp_web_headless`: the headless build of the Japanese game.
+    HeadlessJp,
+    /// `build/jp_web`: the rendering build of the Japanese game.
+    VisualJp,
 }
 
 impl Build {
+    /// 0 for a headless build, 1 for a rendering one.
     pub fn index(self) -> usize {
+        match self {
+            Build::Headless | Build::HeadlessJp => 0,
+            Build::Visual | Build::VisualJp => 1,
+        }
+    }
+    /// The number that stands for the build in the portable format and in
+    /// `rust/portable-wasm`: 0 and 1 for US headless and visual, 2 and 3 for JP.
+    pub fn code(self) -> u32 {
         match self {
             Build::Headless => 0,
             Build::Visual => 1,
+            Build::HeadlessJp => 2,
+            Build::VisualJp => 3,
+        }
+    }
+    /// The build with [`Build::code`] `code`.
+    pub fn from_code(code: u32) -> Option<Build> {
+        [
+            Build::Headless,
+            Build::Visual,
+            Build::HeadlessJp,
+            Build::VisualJp,
+        ]
+        .into_iter()
+        .find(|b| b.code() == code)
+    }
+    pub fn is_headless(self) -> bool {
+        self.index() == 0
+    }
+    /// `"us"` or `"jp"`.
+    pub fn version(self) -> &'static str {
+        match self {
+            Build::Headless | Build::Visual => "us",
+            Build::HeadlessJp | Build::VisualJp => "jp",
+        }
+    }
+    /// The other build of the same version.
+    pub fn other(self) -> Build {
+        match self {
+            Build::Headless => Build::Visual,
+            Build::Visual => Build::Headless,
+            Build::HeadlessJp => Build::VisualJp,
+            Build::VisualJp => Build::HeadlessJp,
         }
     }
     pub fn name(self) -> &'static str {
         match self {
             Build::Headless => "headless",
             Build::Visual => "visual",
+            Build::HeadlessJp => "headless jp",
+            Build::VisualJp => "visual jp",
         }
     }
     pub fn build_id(self) -> &'static str {
+        self.tables().build_ids[self.index()]
+    }
+    /// The tables of the build's game version.
+    pub fn tables(self) -> &'static Tables {
         match self {
-            Build::Headless => BUILD_ID_HEADLESS,
-            Build::Visual => BUILD_ID_VISUAL,
+            Build::Headless | Build::Visual => &set::US,
+            Build::HeadlessJp | Build::VisualJp => &set::JP,
         }
     }
 }
@@ -62,7 +114,7 @@ fn rd(mem: &[u8], a: u32) -> Option<u32> {
 /// Every malloc block in use, found by walking dlmalloc's chunks from the
 /// start of its heap to its top.
 pub fn heap_chunks(mem: &[u8], build: Build) -> Result<Vec<Chunk>, String> {
-    let gm = GM[build.index()];
+    let gm = build.tables().gm[build.index()];
     let (Some(least), Some(top)) = (rd(mem, gm + 16), rd(mem, gm + 24)) else {
         return Err("memory too short for the allocator state".into());
     };
@@ -94,10 +146,9 @@ pub fn heap_chunks(mem: &[u8], build: Build) -> Result<Vec<Chunk>, String> {
 
 // --- address translation tables ---------------------------------------------
 
-fn runs_by_visual() -> &'static Vec<(u32, u32, u32)> {
-    static R: OnceLock<Vec<(u32, u32, u32)>> = OnceLock::new();
-    R.get_or_init(|| {
-        let mut v: Vec<_> = RUNS.iter().map(|&(h, v, s)| (v, h, s)).collect();
+fn runs_by_visual(t: &Tables) -> &Vec<(u32, u32, u32)> {
+    t.runs_by_visual.get_or_init(|| {
+        let mut v: Vec<_> = t.runs.iter().map(|&(h, v, s)| (v, h, s)).collect();
         v.sort_unstable();
         v
     })
@@ -111,59 +162,66 @@ fn lookup_run(runs: &[(u32, u32, u32)], a: u32) -> Option<u32> {
 
 /// The headless address of a global or constant at `a` in `build`'s memory.
 pub fn to_canonical_global(build: Build, a: u32) -> Option<u32> {
-    match build {
-        Build::Headless => lookup_run(runs_vec(), a).map(|_| a),
-        Build::Visual => lookup_run(runs_by_visual(), a),
+    let t = build.tables();
+    if build.is_headless() {
+        lookup_run(t.runs, a).map(|_| a)
+    } else {
+        lookup_run(runs_by_visual(t), a)
     }
-}
-
-fn runs_vec() -> &'static Vec<(u32, u32, u32)> {
-    static R: OnceLock<Vec<(u32, u32, u32)>> = OnceLock::new();
-    R.get_or_init(|| RUNS.to_vec())
 }
 
 /// Where a portable (headless) global address is in `build`'s memory.
 pub fn from_canonical_global(build: Build, a: u32) -> Option<u32> {
-    match build {
-        Build::Headless => lookup_run(runs_vec(), a).map(|_| a),
-        Build::Visual => lookup_run(runs_vec(), a),
+    let t = build.tables();
+    if build.is_headless() {
+        lookup_run(t.runs, a).map(|_| a)
+    } else {
+        lookup_run(t.runs, a)
     }
 }
 
-fn fn_maps() -> &'static (HashMap<u32, u32>, HashMap<u32, u32>) {
-    static M: OnceLock<(HashMap<u32, u32>, HashMap<u32, u32>)> = OnceLock::new();
-    M.get_or_init(|| {
-        let h2v = FNS.iter().map(|&(h, v, _)| (h as u32, v as u32)).collect();
-        let v2h = FNS.iter().map(|&(h, v, _)| (v as u32, h as u32)).collect();
+fn fn_maps(t: &Tables) -> &(HashMap<u32, u32>, HashMap<u32, u32>) {
+    t.fn_maps.get_or_init(|| {
+        let h2v = t
+            .fns
+            .iter()
+            .map(|&(h, v, _)| (h as u32, v as u32))
+            .collect();
+        let v2h = t
+            .fns
+            .iter()
+            .map(|&(h, v, _)| (v as u32, h as u32))
+            .collect();
         (h2v, v2h)
     })
 }
 
 pub fn fn_to_canonical(build: Build, idx: u32) -> Option<u32> {
-    match build {
-        Build::Headless => Some(idx),
-        Build::Visual => fn_maps().1.get(&idx).copied(),
+    if build.is_headless() {
+        Some(idx)
+    } else {
+        fn_maps(build.tables()).1.get(&idx).copied()
     }
 }
 
 pub fn fn_from_canonical(build: Build, idx: u32) -> Option<u32> {
-    match build {
-        Build::Headless => Some(idx),
-        Build::Visual => fn_maps().0.get(&idx).copied(),
+    if build.is_headless() {
+        Some(idx)
+    } else {
+        fn_maps(build.tables()).0.get(&idx).copied()
     }
 }
 
 /// (size, layout) of what pointee `id` points to, if it is a struct we know.
-fn pointee(id: u16) -> Option<(u32, u16)> {
-    static P: OnceLock<Vec<Option<(u32, u16)>>> = OnceLock::new();
-    P.get_or_init(|| {
-        POINTEES
+fn pointee(t: &Tables, id: u16) -> Option<(u32, u16)> {
+    t.pointee.get_or_init(|| {
+        t.pointees
             .iter()
             .map(|n| {
-                NAMED
+                t.named
                     .binary_search_by(|(m, _, _)| m.cmp(n))
                     .ok()
-                    .map(|i| (NAMED[i].1, NAMED[i].2))
+                    .map(|i| (t.named[i].1, t.named[i].2))
             })
             .collect()
     })[id as usize]
@@ -173,34 +231,34 @@ fn pointee(id: u16) -> Option<(u32, u16)> {
 /// heads and tails): the rendering build leaves them set at the end of a frame,
 /// the headless one clears them, and they point into per-frame memory. They
 /// are not state: a loaded game starts with none.
-fn is_render_list(pointee: u16) -> bool {
-    POINTEES[pointee as usize] == "DisplayListNode"
+fn is_render_list(t: &Tables, pointee: u16) -> bool {
+    t.pointees[pointee as usize] == "DisplayListNode"
 }
 
 /// Whether a layout is nothing but `uintptr_t` words.
-fn only_words(layout: u16) -> bool {
-    static W: OnceLock<Vec<bool>> = OnceLock::new();
-    W.get_or_init(|| {
-        LAYOUTS
-            .iter()
-            .map(|items| !items.is_empty() && items.iter().all(|i| matches!(i.1, K::Word)))
-            .collect()
-    })
-    .get(layout as usize)
-    .copied()
-    .unwrap_or(false)
+fn only_words(t: &Tables, layout: u16) -> bool {
+    t.only_words
+        .get_or_init(|| {
+            t.layouts
+                .iter()
+                .map(|items| !items.is_empty() && items.iter().all(|i| matches!(i.1, K::Word)))
+                .collect()
+        })
+        .get(layout as usize)
+        .copied()
+        .unwrap_or(false)
 }
 
-fn named_by(name: &str) -> Option<(u32, u16)> {
-    NAMED
+fn named_by(t: &Tables, name: &str) -> Option<(u32, u16)> {
+    t.named
         .binary_search_by(|(m, _, _)| m.cmp(&name))
         .ok()
-        .map(|i| (NAMED[i].1, NAMED[i].2))
+        .map(|i| (t.named[i].1, t.named[i].2))
 }
 
-fn object_layout() -> Option<u16> {
-    static L: OnceLock<Option<u16>> = OnceLock::new();
-    *L.get_or_init(|| named_by("Object").map(|x| x.1))
+fn object_layout(t: &Tables) -> Option<u16> {
+    *t.object_layout
+        .get_or_init(|| named_by(t, "Object").map(|x| x.1))
 }
 
 /// `struct Object`'s first rawData slot, from include/object_fields.h.
@@ -208,8 +266,8 @@ const OBJ_RAW: u32 = 0x88;
 /// `struct Object::bhvStack` (uintptr_t[8]).
 const OBJ_BHV_STACK: u32 = 0x1D4;
 
-fn pool_layout() -> Option<u16> {
-    named_by("AllocOnlyPool").map(|x| x.1)
+fn pool_layout(t: &Tables) -> Option<u16> {
+    named_by(t, "AllocOnlyPool").map(|x| x.1)
 }
 
 // --- the walk ------------------------------------------------------------------
@@ -232,16 +290,16 @@ struct Region {
 }
 
 impl Region {
-    fn slot_desc(&self) -> String {
+    fn slot_desc(&self, t: &Tables) -> String {
         match self.slot {
-            Slot::Var(i) => VARS[i].0.to_string(),
+            Slot::Var(i) => t.vars[i].0.to_string(),
             Slot::Chunk(c) => format!("chunk {c}"),
         }
     }
 }
 
-fn layout_names(layout: u16) -> String {
-    NAMED
+fn layout_names(t: &Tables, layout: u16) -> String {
+    t.named
         .iter()
         .filter(|n| n.2 == layout)
         .map(|n| n.0)
@@ -253,13 +311,13 @@ fn layout_names(layout: u16) -> String {
 /// as many words as hold pointers, up to 64.
 const PTRS: u16 = 0xFFFE;
 
-fn rleaves(layout: u16, base: u32, count: u32, f: &mut impl FnMut(u32, K, u16, u32)) {
+fn rleaves(t: &Tables, layout: u16, base: u32, count: u32, f: &mut impl FnMut(u32, K, u16, u32)) {
     if layout == PTRS {
         for i in 0..count {
             f(base + 4 * i, K::Word, PTRS, 4 * i);
         }
     } else {
-        leaves(layout, base, f);
+        t.leaves(layout, base, f);
     }
 }
 
@@ -295,6 +353,7 @@ pub struct Walked {
 
 struct Walk<'a> {
     build: Build,
+    t: &'static Tables,
     mem: &'a [u8],
     chunks: Vec<Chunk>,
     order: Vec<usize>,
@@ -345,7 +404,7 @@ impl<'a> Walk<'a> {
     fn word_target(&self, v: u32, rodata_ok: bool) -> Tgt {
         match self.classify(v) {
             Tgt::Heap(c, o) => Tgt::Heap(c, o),
-            Tgt::Global(g) if g >= DATA_START || rodata_ok => Tgt::Global(g),
+            Tgt::Global(g) if g >= self.t.data_start || rodata_ok => Tgt::Global(g),
             _ => Tgt::Null,
         }
     }
@@ -389,7 +448,7 @@ impl<'a> Walk<'a> {
             );
             // Not a node at all (a pointer into the middle of one, or a stale
             // one into memory that has been reused): no struct to apply.
-            let &(_, n) = NODE_TYPES.iter().find(|x| x.0 == t)?;
+            let &(_, n) = self.t.node_types.iter().find(|x| x.0 == t)?;
             // Nodes sit in circular doubly linked lists.
             let (prev, next) = (rd(self.mem, addr + 4)?, rd(self.mem, addr + 8)?);
             if prev == 0
@@ -399,9 +458,9 @@ impl<'a> Walk<'a> {
             {
                 return None;
             }
-            return named_by(n);
+            return named_by(self.t, n);
         }
-        named_by(name)
+        named_by(self.t, name)
     }
 
     /// Whether the struct a pointer says it points to is plausibly there: a
@@ -426,14 +485,18 @@ impl<'a> Walk<'a> {
         if addr == 0 {
             return false;
         }
-        match POINTEES[pid as usize] {
-            "MemoryPool" => !(addr >= 12
-                && self.main_pool_blocks.contains(&(addr - 12))
-                && rd(self.mem, addr - 4) == Some(0)),
-            "AllocOnlyPool" => !(addr >= 12
-                && self.main_pool_blocks.contains(&(addr - 12))
-                && self.alloc_only_release.is_some()
-                && rd(self.mem, addr - 4) == self.alloc_only_release),
+        match self.t.pointees[pid as usize] {
+            "MemoryPool" => {
+                !(addr >= 12
+                    && self.main_pool_blocks.contains(&(addr - 12))
+                    && rd(self.mem, addr - 4) == Some(0))
+            }
+            "AllocOnlyPool" => {
+                !(addr >= 12
+                    && self.main_pool_blocks.contains(&(addr - 12))
+                    && self.alloc_only_release.is_some()
+                    && rd(self.mem, addr - 4) == self.alloc_only_release)
+            }
             "MainPoolBlock" => !self.main_pool_blocks.contains(&addr),
             "MainPoolState" => !(addr >= 12 && self.main_pool_blocks.contains(&(addr - 12))),
             _ => false,
@@ -450,16 +513,12 @@ impl<'a> Walk<'a> {
         } = self.regions[ri];
         // A main pool block that holds an allocation pool (its release handler
         // says so): the pool sits right after the header, reached by no pointer.
-        if let (Slot::Chunk(_), Some(pl)) = (slot, pool_layout())
-            && Some(layout) == named_by("MainPoolBlock").map(|x| x.1)
+        if let (Slot::Chunk(_), Some(pl)) = (slot, pool_layout(self.t))
+            && Some(layout) == named_by(self.t, "MainPoolBlock").map(|x| x.1)
             && let Some(h) = rd(self.mem, addr + 8)
-            && FNS.iter().any(|f| {
+            && self.t.fns.iter().any(|f| {
                 f.2 == "alloc_only_pool_release_handler"
-                    && h == if self.build == Build::Headless {
-                        f.0
-                    } else {
-                        f.1
-                    } as u32
+                    && h == if self.build.is_headless() { f.0 } else { f.1 } as u32
             })
             && roff + 12 + 12
                 <= self.chunks[match slot {
@@ -470,9 +529,9 @@ impl<'a> Walk<'a> {
         {
             self.push_region(addr + 12, pl, slot, roff + 12);
         }
-        let obj = object_layout();
+        let obj = object_layout(self.t);
         let mut found: Vec<(u32, K, u16, u32)> = Vec::new();
-        rleaves(layout, addr, count, &mut |a, k, l, o| {
+        rleaves(self.t, layout, addr, count, &mut |a, k, l, o| {
             if matches!(k, K::Ptr(_) | K::Word) {
                 found.push((a, k, l, o));
             }
@@ -483,7 +542,7 @@ impl<'a> Walk<'a> {
             }
             let Some(v) = rd(self.mem, a) else { continue };
             if let K::Ptr(pid) = k
-                && (is_render_list(pid) || self.is_stale_pool(pid, v))
+                && (is_render_list(self.t, pid) || self.is_stale_pool(pid, v))
             {
                 continue;
             }
@@ -494,7 +553,7 @@ impl<'a> Walk<'a> {
             if let Tgt::Heap(ci, off) = tgt {
                 self.reach(ci, (slot, a - addr + roff));
                 if let K::Ptr(pid) = k {
-                    let name = POINTEES[pid as usize];
+                    let name = self.t.pointees[pid as usize];
                     let info = if name == "GraphNode" {
                         let r = self.refine(name, v);
                         if r.is_none() && self.bad_nodes.len() < 40 {
@@ -505,7 +564,7 @@ impl<'a> Walk<'a> {
                         }
                         r
                     } else {
-                        pointee(pid)
+                        pointee(self.t, pid)
                     };
                     if name == "ptr" {
                         let c = self.chunks[ci];
@@ -538,12 +597,12 @@ impl<'a> Walk<'a> {
     fn rodata_slot(&self, obj: Option<u16>, layout: u16, off: u32) -> bool {
         // arrays of uintptr_t (the segment table, the level script and geo layout
         // stacks) hold addresses of scripts and assets
-        if only_words(layout) {
+        if only_words(self.t, layout) {
             return true;
         }
         Some(layout) == obj
             && (((OBJ_RAW..OBJ_RAW + 4 * 128).contains(&off)
-                && (POINTER_SLOTS >> ((off - OBJ_RAW) / 4)) & 1 != 0)
+                && (self.t.pointer_slots >> ((off - OBJ_RAW) / 4)) & 1 != 0)
                 // bhvStack: addresses inside behavior scripts
                 || (OBJ_BHV_STACK..OBJ_BHV_STACK + 32).contains(&off))
     }
@@ -552,8 +611,8 @@ impl<'a> Walk<'a> {
 /// Which variables the state has, in `VARS` order, as (index, address in
 /// `build`'s memory, size, layout).
 fn var_addr(build: Build, i: usize) -> (u32, u32, u16) {
-    let v = &VARS[i];
-    (if build == Build::Headless { v.1 } else { v.2 }, v.3, v.4)
+    let v = &build.tables().vars[i];
+    (if build.is_headless() { v.1 } else { v.2 }, v.3, v.4)
 }
 
 /// The pools the render walk draws into (`gGfxAllocOnlyPool`, `gDisplayListHeap`):
@@ -562,7 +621,7 @@ pub fn draw_pools(mem: &[u8], build: Build) -> Vec<u32> {
     [":gGfxAllocOnlyPool"]
         .iter()
         .filter_map(|n| {
-            let i = VARS.iter().position(|v| v.0.ends_with(n))?;
+            let i = build.tables().vars.iter().position(|v| v.0.ends_with(n))?;
             rd(mem, var_addr(build, i).0).filter(|&p| p != 0)
         })
         .collect()
@@ -574,7 +633,11 @@ pub fn draw_pools(mem: &[u8], build: Build) -> Vec<u32> {
 /// running does not translate. Its pool is only allocated while it runs.
 pub fn unsupported(mem: &[u8], build: Build) -> Option<String> {
     let pool_at = |name: &str| {
-        let i = VARS.iter().position(|v| v.0.ends_with(name))?;
+        let i = build
+            .tables()
+            .vars
+            .iter()
+            .position(|v| v.0.ends_with(name))?;
         rd(mem, var_addr(build, i).0)
     };
     // The variable keeps pointing at the pool after it is freed, so look for
@@ -610,7 +673,12 @@ pub fn walk(mem: &[u8], build: Build) -> Result<Walked, String> {
 
 fn collect_main_pool_blocks(mem: &[u8], build: Build) -> HashSet<u32> {
     let mut out = HashSet::new();
-    let Some(i) = VARS.iter().position(|v| v.0.ends_with(":sPoolListHeadL")) else {
+    let Some(i) = build
+        .tables()
+        .vars
+        .iter()
+        .position(|v| v.0.ends_with(":sPoolListHeadL"))
+    else {
         return out;
     };
     let Some(mut b) = rd(mem, var_addr(build, i).0) else {
@@ -632,12 +700,15 @@ fn collect_main_pool_blocks(mem: &[u8], build: Build) -> HashSet<u32> {
 pub fn walk_unchecked(mem: &[u8], build: Build) -> Result<Walked, String> {
     let chunks = heap_chunks(mem, build)?;
     let main_pool_blocks = collect_main_pool_blocks(mem, build);
-    let alloc_only_release = FNS
+    let t = build.tables();
+    let alloc_only_release = t
+        .fns
         .iter()
         .find(|f| f.2 == "alloc_only_pool_release_handler")
-        .map(|f| if build == Build::Headless { f.0 } else { f.1 } as u32);
+        .map(|f| if build.is_headless() { f.0 } else { f.1 } as u32);
     let mut w = Walk {
         build,
+        t,
         mem,
         chunks,
         order: Vec::new(),
@@ -654,10 +725,10 @@ pub fn walk_unchecked(mem: &[u8], build: Build) -> Result<Walked, String> {
         found_by: Vec::new(),
         bad_nodes: Vec::new(),
     };
-    for i in 0..VARS.len() {
+    for i in 0..t.vars.len() {
         let (addr, size, layout) = var_addr(build, i);
         if addr as usize + size as usize > mem.len() {
-            return Err(format!("variable {} is outside memory", VARS[i].0));
+            return Err(format!("variable {} is outside memory", t.vars[i].0));
         }
         if layout != 0xFFFF {
             w.push_region(addr, layout, Slot::Var(i), 0);
@@ -677,7 +748,7 @@ pub fn walk_unchecked(mem: &[u8], build: Build) -> Result<Walked, String> {
                 let c = cover
                     .entry(ci)
                     .or_insert_with(|| vec![false; w.chunks[ci].len as usize]);
-                rleaves(r.layout, r.addr, r.count, &mut |a, k, _, _| {
+                rleaves(t, r.layout, r.addr, r.count, &mut |a, k, _, _| {
                     let sz = match k {
                         K::S1 => 1,
                         K::S2 => 2,
@@ -718,7 +789,7 @@ pub fn walk_unchecked(mem: &[u8], build: Build) -> Result<Walked, String> {
 
     // Output buffers.
     let mut out = Walked::default();
-    for i in 0..VARS.len() {
+    for i in 0..t.vars.len() {
         let (addr, size, _) = var_addr(build, i);
         out.vars.push(Buf {
             data: mem[addr as usize..(addr + size) as usize].to_vec(),
@@ -748,15 +819,15 @@ pub fn walk_unchecked(mem: &[u8], build: Build) -> Result<Walked, String> {
         .found_by
         .iter()
         .map(|&(s, o)| match s {
-            Slot::Var(i) => (VARS[i].0.to_string(), o),
+            Slot::Var(i) => (t.vars[i].0.to_string(), o),
             Slot::Chunk(c) => (format!("block@{:#x}", w.chunks[c].user), o),
         })
         .collect();
-    let obj = object_layout();
-    let pool = pool_layout();
+    let obj = object_layout(t);
+    let pool = pool_layout(t);
     for r in &regions {
         let mut items: Vec<(u32, K, u16, u32)> = Vec::new();
-        rleaves(r.layout, r.addr, r.count, &mut |a, k, l, o| {
+        rleaves(t, r.layout, r.addr, r.count, &mut |a, k, l, o| {
             items.push((a, k, l, o))
         });
         for (a, k, l, o) in items {
@@ -766,7 +837,7 @@ pub fn walk_unchecked(mem: &[u8], build: Build) -> Result<Walked, String> {
             }
             let Some(v) = rd(mem, a) else { continue };
             if let K::Ptr(pid) = k
-                && (is_render_list(pid) || w.is_stale_pool(pid, v))
+                && (is_render_list(t, pid) || w.is_stale_pool(pid, v))
             {
                 let off = (a - r.addr + r.off) as usize;
                 let buf = match r.slot {
@@ -785,7 +856,7 @@ pub fn walk_unchecked(mem: &[u8], build: Build) -> Result<Walked, String> {
                         .map(|&bi| (HEAP_BASE + out.chunk_bases[bi] + off, 0)),
                     Tgt::Global(g) => Some((g, 0)),
                     Tgt::Unresolved => {
-                        note_unresolved(&mut out, r, a, v);
+                        note_unresolved(t, &mut out, r, a, v);
                         None
                     }
                 },
@@ -804,7 +875,7 @@ pub fn walk_unchecked(mem: &[u8], build: Build) -> Result<Walked, String> {
                         match fn_to_canonical(build, v) {
                             Some(c) => Some((c, 1)),
                             None => {
-                                note_unresolved(&mut out, r, a, v);
+                                note_unresolved(t, &mut out, r, a, v);
                                 None
                             }
                         }
@@ -858,23 +929,23 @@ pub fn walk_unchecked(mem: &[u8], build: Build) -> Result<Walked, String> {
         b.relocs.sort_unstable();
         b.relocs.dedup();
     }
-    let _ = layout_size;
+    let _ = Tables::layout_size;
     Ok(out)
 }
 
-fn note_unresolved(out: &mut Walked, r: &Region, a: u32, v: u32) {
+fn note_unresolved(t: &Tables, out: &mut Walked, r: &Region, a: u32, v: u32) {
     out.unresolved_count += 1;
     if out.unresolved.len() < 200 {
         let what = match r.slot {
-            Slot::Var(i) => VARS[i].0.to_string(),
+            Slot::Var(i) => t.vars[i].0.to_string(),
             Slot::Chunk(c) => format!("chunk@{:#x}", c),
         };
         out.unresolved.push((
             format!(
                 "{what} [region {} layout {} ({}) at +{:#x}]",
-                r.slot_desc(),
+                r.slot_desc(t),
                 r.layout,
-                layout_names(r.layout),
+                layout_names(t, r.layout),
                 r.off
             ),
             a - r.addr,

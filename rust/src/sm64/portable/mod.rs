@@ -8,15 +8,21 @@
 //! function pointer replaced by a build-neutral one, so it loads in either
 //! build and the game goes on identically. See `docs/portable-state.md`.
 //!
+//! Each game version (US, JP) has its own pair of builds and its own tables
+//! ([`Build`]); a state belongs to one version and loads into either build of
+//! it.
+//!
 //! This module only needs `std`: the same source is compiled to WASM for the
 //! browser (`rust/portable-wasm`).
 
 mod layout;
+mod set;
 #[rustfmt::skip]
 mod tables;
+#[rustfmt::skip]
+mod tables_jp;
 mod walk;
 
-use tables::{POINTEES, VARS};
 pub use walk::{
     Buf, Build, Walked, display_list_blocks, game_blocks, heap_chunks, unsupported, walk,
 };
@@ -41,18 +47,6 @@ pub struct Portable {
 
 /// A group of bytes to write into the target's memory.
 pub type Patch = (u32, Vec<u8>);
-
-/// A fingerprint of the tables (the variables and their order), so a state
-/// is only loaded with the tables that wrote it.
-fn tables_id() -> u32 {
-    let mut h: u32 = 0x811c9dc5;
-    for v in VARS {
-        for b in v.0.bytes().chain(v.3.to_le_bytes()) {
-            h = (h ^ b as u32).wrapping_mul(0x01000193);
-        }
-    }
-    h ^ POINTEES.len() as u32
-}
 
 /// Translates the state in `mem` (a copy of the linear memory of a `build`
 /// game, at least up to its heap's top) to portable form.
@@ -116,7 +110,7 @@ impl Portable {
     /// ```text
     ///   0   8  magic "SM64PORT"
     ///   8   4  format version (little endian), currently 1
-    ///  12   4  source build: 0 headless, 1 visual
+    ///  12   4  source build: 0 headless, 1 visual (US); 2, 3 the same for JP
     ///  16  20  source build id (SHA-1 of the source WASM's code)
     ///  36   4  tables id (which variables, in which order)
     ///  40   4  number of variables
@@ -130,12 +124,12 @@ impl Portable {
         let mut out = Vec::new();
         out.extend_from_slice(MAGIC);
         out.extend_from_slice(&VERSION.to_le_bytes());
-        out.extend_from_slice(&(self.source.index() as u32).to_le_bytes());
+        out.extend_from_slice(&self.source.code().to_le_bytes());
         let id = self.source.build_id();
         for i in 0..20 {
             out.push(u8::from_str_radix(&id[2 * i..2 * i + 2], 16).unwrap_or(0));
         }
-        out.extend_from_slice(&tables_id().to_le_bytes());
+        out.extend_from_slice(&self.source.tables().id().to_le_bytes());
         out.extend_from_slice(&(self.vars.len() as u32).to_le_bytes());
         out.extend_from_slice(&(self.chunks.len() as u32).to_le_bytes());
         for b in self.vars.iter().chain(&self.chunks) {
@@ -155,21 +149,20 @@ impl Portable {
                 "portable state format version {version}, expected {VERSION}"
             ));
         }
-        let source = match r.u32()? {
-            0 => Build::Headless,
-            1 => Build::Visual,
-            n => return Err(format!("unknown source build {n}")),
-        };
+        let code = r.u32()?;
+        let source =
+            Build::from_code(code).ok_or_else(|| format!("unknown source build {code}"))?;
+        let t = source.tables();
         r.bytes(20)?;
-        if r.u32()? != tables_id() {
+        if r.u32()? != t.id() {
             return Err("portable state was made with different tables".into());
         }
         let nv = r.u32()? as usize;
         let nc = r.u32()? as usize;
-        if nv != VARS.len() {
+        if nv != t.vars.len() {
             return Err(format!(
                 "portable state has {nv} variables, expected {}",
-                VARS.len()
+                t.vars.len()
             ));
         }
         let vars = (0..nv).map(|_| r.buf()).collect::<Result<Vec<_>, _>>()?;
@@ -272,7 +265,7 @@ impl Portable {
             }
         };
         for (i, b) in self.vars.iter().enumerate() {
-            one(VARS[i].0.to_string(), b);
+            one(self.source.tables().vars[i].0.to_string(), b);
         }
         for (i, b) in self.chunks.iter().enumerate() {
             one(format!("block {i}"), b);
@@ -288,16 +281,24 @@ impl Portable {
         if chunk_addrs.len() != self.chunks.len() {
             return Err("wrong number of block addresses".into());
         }
+        if target.version() != self.source.version() {
+            return Err(format!(
+                "the state is from the {} game, the target is the {} game",
+                self.source.version(),
+                target.version()
+            ));
+        }
+        let vars = target.tables().vars;
         let mut bad = 0;
         let mut out: Vec<Patch> = Vec::new();
         for (i, b) in self.vars.iter().enumerate() {
             if b.data.is_empty() {
                 continue;
             }
-            let a = if target == Build::Headless {
-                VARS[i].1
+            let a = if target.is_headless() {
+                vars[i].1
             } else {
-                VARS[i].2
+                vars[i].2
             };
             out.push((a, self.translated(target, b, chunk_addrs, &mut bad)));
         }
@@ -310,13 +311,13 @@ impl Portable {
         // The display list pools start empty (their blocks are not state), and the
         // headless build draws into an arena of its own: its pools are marked.
         for name in [":gGfxAllocOnlyPool"] {
-            let Some(i) = VARS.iter().position(|v| v.0.ends_with(name)) else {
+            let Some(i) = vars.iter().position(|v| v.0.ends_with(name)) else {
                 continue;
             };
-            let at = if target == Build::Headless {
-                VARS[i].1
+            let at = if target.is_headless() {
+                vars[i].1
             } else {
-                VARS[i].2
+                vars[i].2
             };
             let Some((_, d)) = out.iter().find(|p| p.0 == at) else {
                 continue;
@@ -328,7 +329,7 @@ impl Portable {
                 .any(|(&a, c)| p >= a && p + 16 <= a + c.data.len() as u32);
             if p != 0 && inside {
                 out.push((p, vec![0; 12]));
-                if target == Build::Headless {
+                if target.is_headless() {
                     out.push((p + 12, 1u32.to_le_bytes().to_vec()));
                 }
             }
@@ -336,41 +337,64 @@ impl Portable {
         Ok((out, bad))
     }
 
-    /// Where the headless build's render walk cache is, for invalidating it
-    /// after a load: (generation address, count address).
+    /// Where the US headless build's render walk cache is, for invalidating
+    /// it after a load: (generation address, count address).
+    /// [`Portable::geo_cache_of`] for any build.
     pub fn geo_cache() -> [u32; 2] {
-        tables::GEO_CACHE
+        Self::geo_cache_of(Build::Headless)
+    }
+
+    /// Where the render walk cache of `build`'s version's headless build is.
+    pub fn geo_cache_of(build: Build) -> [u32; 2] {
+        build.tables().geo_cache
     }
 
     /// Where constant data ends in `build` (its `.data` starts): memory below
     /// it is the stack and read-only data, which no state includes.
     pub fn data_start(build: Build) -> u32 {
-        tables::DATA_STARTS[build.index()]
+        build.tables().data_starts[build.index()]
     }
 
-    /// The rendering build's texture cache (address, size), to reset after a
-    /// state is loaded: it maps texture addresses to GL textures.
+    /// The US rendering build's texture cache (address, size), to reset
+    /// after a state is loaded: it maps texture addresses to GL textures.
+    /// [`Portable::texture_cache_of`] for any build.
     pub fn texture_cache() -> (u32, u32) {
-        tables::TEXTURE_CACHE
+        Self::texture_cache_of(Build::Visual)
+    }
+
+    /// The texture cache of `build`'s version's rendering build.
+    pub fn texture_cache_of(build: Build) -> (u32, u32) {
+        build.tables().texture_cache
     }
 
     /// The addresses of the allocator's state, per build.
     pub fn gm(build: Build) -> u32 {
-        tables::GM[build.index()]
+        build.tables().gm[build.index()]
     }
 
     /// The address and size of variable `i` in `build`'s memory.
     pub fn var_at(i: usize, build: Build) -> (u32, u32) {
-        let v = &VARS[i];
-        (if build == Build::Headless { v.1 } else { v.2 }, v.3)
+        let v = &build.tables().vars[i];
+        (if build.is_headless() { v.1 } else { v.2 }, v.3)
     }
 
-    /// How many variables a state has.
-    pub const VAR_COUNT: usize = VARS.len();
+    /// How many variables a US state has ([`Portable::var_count`] for any).
+    pub const VAR_COUNT: usize = tables::VARS.len();
 
-    /// Names of the variables, for diagnostics.
+    /// How many variables a state of `build`'s version has.
+    pub fn var_count(build: Build) -> usize {
+        build.tables().vars.len()
+    }
+
+    /// Names of the variables of a US state, for diagnostics
+    /// ([`Portable::var_name_of`] for any).
     pub fn var_name(i: usize) -> &'static str {
-        VARS[i].0
+        Self::var_name_of(i, Build::Headless)
+    }
+
+    /// Names of the variables of a state of `build`'s version.
+    pub fn var_name_of(i: usize, build: Build) -> &'static str {
+        build.tables().vars[i].0
     }
 
     /// One 64-bit hash per variable of the state's values: what two builds
@@ -391,7 +415,7 @@ impl Portable {
                     x[..w.len()].copy_from_slice(w);
                     let v = u32::from_le_bytes(x);
                     if rel.contains(&((i * 4) as u32))
-                        || (tables::DATA_STARTS[0]..0x0100_0000).contains(&v)
+                        || (self.source.tables().data_starts[0]..0x0100_0000).contains(&v)
                     {
                         continue;
                     }
@@ -440,8 +464,16 @@ impl Portable {
                 out.push(format!("{name}: {n} words differ: {}", words.join(", ")));
             }
         };
+        if a.source.version() != b.source.version() {
+            out.push(format!(
+                "a {} state and a {} state",
+                a.source.version(),
+                b.source.version()
+            ));
+            return out;
+        }
         for (i, (x, y)) in a.vars.iter().zip(&b.vars).enumerate() {
-            describe(VARS[i].0, x, y, &mut out);
+            describe(a.source.tables().vars[i].0, x, y, &mut out);
         }
         for i in 0..a.chunks.len().min(b.chunks.len()) {
             describe(&format!("block {i}"), &a.chunks[i], &b.chunks[i], &mut out);
