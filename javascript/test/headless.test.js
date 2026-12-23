@@ -240,7 +240,7 @@ async function roundTrip(romPath, payloadPath, version, sha1) {
 }
 
 test('the headless game runs in JavaScript, and its portable state round-trips', { skip: !have && 'needs the ROM (SM64_ROM or ../baserom.us.z64)' }, async () => {
-  await roundTrip(rom, payload, 'us', 'a6a197b5ec48fa11725d009eed4af37fbacd00c0');
+  await roundTrip(rom, payload, 'us', '567cc65abe9d52d87fe706c7dde58e9b8229473f');
 });
 
 const romJp = [process.env.SM64_ROM_JP, new URL('../../baserom.jp.z64', import.meta.url).pathname].find((f) => f && fs.existsSync(f));
@@ -248,7 +248,7 @@ const payloadJp = new URL('../src/scripts/sm64/pkg/sm64_headless.jp.wasm.zip.xor
 const haveJp = !!romJp && fs.existsSync(payloadJp) && fs.existsSync(movie);
 
 test('the JP headless game runs too, and its portable state round-trips', { skip: !haveJp && 'needs the JP ROM (SM64_ROM_JP or ../baserom.jp.z64)' }, async () => {
-  const jp = await roundTrip(romJp, payloadJp, 'jp', 'bd864cf81255de2202b20706eb13b1248ad83574');
+  const jp = await roundTrip(romJp, payloadJp, 'jp', '2d32bf9e59ed8d952999b7cc83f25f13512f0990');
   if (!have) return;
   // The same movie gives another game on the US build.
   const { decodeHeadlessWasm } = await import('../src/scripts/headlessDecode.js');

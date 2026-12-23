@@ -229,8 +229,15 @@ class Sm64VisualEngine {
         const heapLen = dv2.getUint32(36, true);
         if (bytes.length !== RAW_HEADER + stackLen + heapLen) throw new Error("save state is truncated");
         const mem = new Uint8Array(this.memory.buffer);
+        // The renderer's state describes the live GL context (the GL state it mirrors: depth
+        // test, blending, viewport, bound shader; its shader programs; the window size), not the
+        // game: overwriting it with a snapshot's makes it skip GL calls it believes done, and
+        // the frames come out black or wrong (worst with the boot snapshot, taken before
+        // anything was drawn). Keep it; only the texture cache is reset below.
+        const keep = c.rendererSize ? mem.slice(c.renderer, c.renderer + c.rendererSize) : null;
         mem.set(bytes.subarray(RAW_HEADER, RAW_HEADER + stackLen), 0);
         mem.set(bytes.subarray(RAW_HEADER + stackLen), c.dataStart);
+        if (keep) mem.set(keep, c.renderer);
         this._reset_renderer_caches();
     }
 
@@ -265,7 +272,7 @@ class Sm64VisualEngine {
         // The pool the display lists came from lost its list of blocks.
         for (const a of r.stale) exports.free(a);
         this._reset_renderer_caches();
-        return { source: info.source, allocated: r.allocated, untranslated: r.untranslated };
+        return { source: info.source, allocated: r.allocated, untranslated: r.untranslated, ghostBytes: r.ghostBytes };
     }
 
     // The renderer caches GL textures by the address of the texture's data. A

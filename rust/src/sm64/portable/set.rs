@@ -22,6 +22,7 @@ pub struct Tables {
     /// Where .data starts, headless then visual.
     pub data_starts: [u32; 2],
     pub texture_cache: (u32, u32),
+    pub renderer: (u32, u32),
     pub geo_cache: [u32; 2],
     pub pointees: &'static [&'static str],
     pub layouts: &'static [&'static [Item]],
@@ -30,6 +31,8 @@ pub struct Tables {
     pub fns: &'static [(u16, u16, &'static str)],
     pub named: &'static [(&'static str, u32, u16)],
     pub node_types: &'static [(u16, &'static str)],
+    pub common_pointer_slots: u128,
+    pub behavior_pointer_slots: &'static [(u32, u128)],
     pub pointer_slots: u128,
     /// Object field slots that only ever hold pointers.
     pub always_pointer_slots: u128,
@@ -52,6 +55,7 @@ macro_rules! tables_of {
             data_start: $t::DATA_START,
             data_starts: $t::DATA_STARTS,
             texture_cache: $t::TEXTURE_CACHE,
+            renderer: $t::RENDERER,
             geo_cache: $t::GEO_CACHE,
             pointees: $t::POINTEES,
             layouts: $t::LAYOUTS,
@@ -60,6 +64,8 @@ macro_rules! tables_of {
             fns: $t::FNS,
             named: $t::NAMED,
             node_types: $t::NODE_TYPES,
+            common_pointer_slots: $t::COMMON_POINTER_SLOTS,
+            behavior_pointer_slots: $t::BEHAVIOR_POINTER_SLOTS,
             pointer_slots: $t::POINTER_SLOTS,
             always_pointer_slots: $t::ALWAYS_POINTER_SLOTS,
             bhv_slots: $t::BHV_SLOTS,

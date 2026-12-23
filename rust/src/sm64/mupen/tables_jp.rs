@@ -5,7 +5,7 @@
 use super::layout::{Item, K, Var, Target};
 
 /// The headless WASM these addresses are for (its code's SHA-1).
-pub const BUILD_ID: &str = "4691edd2797d6d962fbf0d958eebdfe9af6511f5";
+pub const BUILD_ID: &str = "57b747182120815bd99d32bdc708b12dc07e79dc";
 
 pub static POINTEES: &[&str] = &["?", "void", "GraphNode", "SpawnInfo", "GraphNodeRoot", "short", "signed char", "ObjectWarpNode", "WarpNode", "InstantWarp", "Camera", "UnusedArea28", "Whirlpool", "ptr", "Object", "Animation", "float", "ObjectNode", "int", "Waypoint", "ChainSegment", "Surface", "unsigned long", "unsigned short", "Area", "CreditsEntry", "anon", "PlayerCameraState", "MarioBodyState", "Controller", "DmaHandlerList", "DmaTable", "unsigned char", "CameraTrigger", "ParallelTrackingPoint", "char", "EnvFxParticle", "unsigned long long", "OSMesgQueue_s", "OSThread_s", "DemoInput", "SPTask", "GfxPool", "MarioState", "AllocOnlyPool", "FreeListNode", "AllocOnlyPoolBlock", "MainPoolBlock", "MainPoolState", "MemoryPool", "Painting", "PaintingMeshVertex", "TextLabel", "DisplayListNode", "GraphNodeMasterList", "GraphNodePerspective", "GraphNodeCamera", "GraphNodeObject", "GraphNodeHeldObject", "LinkedList", "LevelCommand", "SurfaceNode"];
 
@@ -219,7 +219,7 @@ pub static LAYOUTS: &[&[Item]] = &[
     &[Item(0, K::S2, 2, 2), Item(4, K::Ptr(2), 4, 4), Item(20, K::Ptr(1), 1, 4), Item(24, K::S2, 3, 2), Item(30, K::S1, 2, 1)],
     &[Item(0, K::S2, 2, 2), Item(4, K::Ptr(2), 4, 4), Item(20, K::Fn, 1, 4), Item(24, K::S4, 1, 4), Item(28, K::Ptr(14), 1, 4), Item(32, K::S2, 3, 2)],
     &[Item(0, K::Layout(101), 2, 40)],
-    &[Item(0, K::Ptr(44), 1, 4), Item(4, K::Ptr(45), 27, 4)],
+    &[Item(0, K::Ptr(44), 1, 4), Item(4, K::Ptr(45), 27, 4), Item(112, K::S4, 4, 4)],
     &[Item(0, K::Ptr(46), 1, 4), Item(4, K::S4, 3, 4)],
     &[Item(0, K::Ptr(46), 1, 4), Item(4, K::Ptr(1), 1, 4)],
     &[Item(0, K::Ptr(45), 1, 4)],
@@ -330,11 +330,12 @@ pub static LAYOUTS: &[&[Item]] = &[
     &[Item(0, K::Ptr(61), 1, 4), Item(4, K::Ptr(21), 1, 4)],
     &[Item(0, K::Layout(317), 3, 8)],
     &[Item(0, K::Layout(318), 256, 24)],
+    &[Item(0, K::Ptr(61), 1, 4)],
     &[Item(0, K::S1, 3, 1)],
     &[Item(0, K::Ptr(14), 32, 4)],
     &[Item(0, K::Ptr(14), 8, 4)],
     &[Item(0, K::S4, 4, 4), Item(16, K::S2, 1, 2), Item(18, K::S1, 10, 1), Item(28, K::S2, 2, 2)],
-    &[Item(0, K::Layout(298), 8, 56), Item(448, K::Layout(323), 2, 32)],
+    &[Item(0, K::Layout(298), 8, 56), Item(448, K::Layout(324), 2, 32)],
     &[Item(0, K::S1, 201216, 1)],
     &[Item(0, K::S1, 1024, 1)],
     &[Item(0, K::S1, 2304, 1)],
@@ -345,25 +346,25 @@ pub static LAYOUTS: &[&[Item]] = &[
 
 /// Variables both builds have: (name, unit, N64 address, port address, size, layout, copy, const).
 pub static VARS: &[Var] = &[
-    Var { name: "gZBuffer", unit: "zbuffer", n64: 0x80000400, port: 0xc1a100, size: 153600, layout: 330, copy: false, constant: false },
+    Var { name: "gZBuffer", unit: "zbuffer", n64: 0x80000400, port: 0xc1a100, size: 153600, layout: 331, copy: false, constant: false },
     Var { name: "introBackgroundIndexTable", unit: "intro_geo", n64: 0x801a7ba8, port: 0xb58764, size: 12, layout: 179, copy: false, constant: false },
     Var { name: "gameOverBackgroundTable", unit: "intro_geo", n64: 0x801a7bb8, port: 0x7bf223, size: 12, layout: 179, copy: false, constant: false },
-    Var { name: "textStarX", unit: "file_select", n64: 0x801a7d70, port: 0x7bf220, size: 3, layout: 320, copy: false, constant: false },
+    Var { name: "textStarX", unit: "file_select", n64: 0x801a7d70, port: 0x7bf220, size: 3, layout: 321, copy: false, constant: false },
     Var { name: "sSelectedActIndex", unit: "star_select", n64: 0x801a8010, port: 0xb58794, size: 1, layout: 27, copy: true, constant: false },
     Var { name: "sSelectableStarIndex", unit: "star_select", n64: 0x801a8014, port: 0xb58793, size: 1, layout: 27, copy: true, constant: false },
     Var { name: "sActSelectorMenuTimer", unit: "star_select", n64: 0x801a8018, port: 0xb58798, size: 4, layout: 26, copy: true, constant: false },
-    Var { name: "sMainMenuButtons", unit: "file_select", n64: 0x801b9868, port: 0xb586c0, size: 128, layout: 321, copy: false, constant: false },
-    Var { name: "sStarSelectorModels", unit: "star_select", n64: 0x801b98f0, port: 0xb58770, size: 32, layout: 322, copy: true, constant: false },
+    Var { name: "sMainMenuButtons", unit: "file_select", n64: 0x801b9868, port: 0xb586c0, size: 128, layout: 322, copy: false, constant: false },
+    Var { name: "sStarSelectorModels", unit: "star_select", n64: 0x801b98f0, port: 0xb58770, size: 32, layout: 323, copy: true, constant: false },
     Var { name: "sLoadedActNum", unit: "star_select", n64: 0x801b9910, port: 0xb58795, size: 1, layout: 27, copy: true, constant: false },
     Var { name: "sObtainedStars", unit: "star_select", n64: 0x801b9911, port: 0xb58791, size: 1, layout: 27, copy: true, constant: false },
     Var { name: "sVisibleStars", unit: "star_select", n64: 0x801b9912, port: 0xb58790, size: 1, layout: 27, copy: true, constant: false },
     Var { name: "sInitSelectedActNum", unit: "star_select", n64: 0x801b9913, port: 0xb58792, size: 1, layout: 27, copy: true, constant: false },
-    Var { name: "gAudioHeap", unit: "buffers", n64: 0x801ce000, port: 0xb587a0, size: 201216, layout: 325, copy: false, constant: false },
-    Var { name: "gGfxSPTaskYieldBuffer", unit: "buffers", n64: 0x80207200, port: 0xb89da0, size: 2304, layout: 327, copy: false, constant: false },
-    Var { name: "gSaveBuffer", unit: "buffers", n64: 0x80207b00, port: 0xb8a6a0, size: 512, layout: 324, copy: true, constant: false },
-    Var { name: "gGfxSPTaskStack", unit: "buffers", n64: 0x80207d00, port: 0xb899a0, size: 1024, layout: 326, copy: false, constant: false },
-    Var { name: "gGfxPools", unit: "buffers", n64: 0x80208100, port: 0xb8a8a0, size: 88, layout: 328, copy: false, constant: false },
-    Var { name: "gGfxSPTaskOutputBuffer", unit: "gfx_output_buffer", n64: 0x80227000, port: 0xbfb100, size: 126976, layout: 329, copy: false, constant: false },
+    Var { name: "gAudioHeap", unit: "buffers", n64: 0x801ce000, port: 0xb587a0, size: 201216, layout: 326, copy: false, constant: false },
+    Var { name: "gGfxSPTaskYieldBuffer", unit: "buffers", n64: 0x80207200, port: 0xb89da0, size: 2304, layout: 328, copy: false, constant: false },
+    Var { name: "gSaveBuffer", unit: "buffers", n64: 0x80207b00, port: 0xb8a6a0, size: 512, layout: 325, copy: true, constant: false },
+    Var { name: "gGfxSPTaskStack", unit: "buffers", n64: 0x80207d00, port: 0xb899a0, size: 1024, layout: 327, copy: false, constant: false },
+    Var { name: "gGfxPools", unit: "buffers", n64: 0x80208100, port: 0xb8a8a0, size: 88, layout: 329, copy: false, constant: false },
+    Var { name: "gGfxSPTaskOutputBuffer", unit: "gfx_output_buffer", n64: 0x80227000, port: 0xbfb100, size: 126976, layout: 330, copy: false, constant: false },
     Var { name: "gGlobalTimer", unit: "game_init", n64: 0x8032c694, port: 0xa9ebd4, size: 4, layout: 26, copy: true, constant: false },
     Var { name: "gPlayer1Controller", unit: "game_init", n64: 0x8032c6a4, port: 0x7baf2c, size: 4, layout: 158, copy: true, constant: false },
     Var { name: "gPlayer2Controller", unit: "game_init", n64: 0x8032c6a8, port: 0x7baf30, size: 4, layout: 158, copy: true, constant: false },
@@ -1022,10 +1023,10 @@ pub static VARS: &[Var] = &[
     Var { name: "gCurrentObject", unit: "object_list_processor", n64: 0x8035fdf0, port: 0xb1f0b0, size: 4, layout: 105, copy: true, constant: false },
     Var { name: "gCurBhvCommand", unit: "object_list_processor", n64: 0x8035fdf4, port: 0xb435cc, size: 4, layout: 260, copy: true, constant: false },
     Var { name: "gPrevFrameObjectCount", unit: "object_list_processor", n64: 0x8035fdf8, port: 0xb431de, size: 2, layout: 25, copy: true, constant: false },
-    Var { name: "gSurfaceNodesAllocated", unit: "object_list_processor", n64: 0x8035fdfc, port: 0xb435d0, size: 4, layout: 26, copy: false, constant: false },
-    Var { name: "gSurfacesAllocated", unit: "object_list_processor", n64: 0x8035fe00, port: 0xb435d4, size: 4, layout: 26, copy: false, constant: false },
-    Var { name: "gNumStaticSurfaceNodes", unit: "object_list_processor", n64: 0x8035fe04, port: 0xb435d8, size: 4, layout: 26, copy: false, constant: false },
-    Var { name: "gNumStaticSurfaces", unit: "object_list_processor", n64: 0x8035fe08, port: 0xb435dc, size: 4, layout: 26, copy: false, constant: false },
+    Var { name: "gSurfaceNodesAllocated", unit: "object_list_processor", n64: 0x8035fdfc, port: 0xb435d0, size: 4, layout: 26, copy: true, constant: false },
+    Var { name: "gSurfacesAllocated", unit: "object_list_processor", n64: 0x8035fe00, port: 0xb435d4, size: 4, layout: 26, copy: true, constant: false },
+    Var { name: "gNumStaticSurfaceNodes", unit: "object_list_processor", n64: 0x8035fe04, port: 0xb435d8, size: 4, layout: 26, copy: true, constant: false },
+    Var { name: "gNumStaticSurfaces", unit: "object_list_processor", n64: 0x8035fe08, port: 0xb435dc, size: 4, layout: 26, copy: true, constant: false },
     Var { name: "gObjectMemoryPool", unit: "object_list_processor", n64: 0x8035fe0c, port: 0xb431d0, size: 4, layout: 215, copy: false, constant: false },
     Var { name: "gCheckingSurfaceCollisionsForCamera", unit: "object_list_processor", n64: 0x8035fe10, port: 0xb431dc, size: 2, layout: 25, copy: true, constant: false },
     Var { name: "gFindFloorIncludeSurfaceIntangible", unit: "object_list_processor", n64: 0x8035fe12, port: 0xb435e0, size: 2, layout: 25, copy: true, constant: false },
@@ -1122,16 +1123,19 @@ pub static VARS: &[Var] = &[
     Var { name: "sRegister", unit: "level_script", n64: 0x8038be24, port: 0xa9ae04, size: 4, layout: 26, copy: false, constant: false },
     Var { name: "sCurrentCmd", unit: "level_script", n64: 0x8038be28, port: 0xa9ad78, size: 4, layout: 313, copy: false, constant: false },
     Var { name: "sFloorGeo", unit: "surface_collision", n64: 0x8038be30, port: 0xa9ae1c, size: 32, layout: 145, copy: true, constant: false },
-    Var { name: "unused8038BE90", unit: "surface_load", n64: 0x8038be90, port: 0xa9ae4c, size: 4, layout: 26, copy: true, constant: false },
+    Var { name: "unused8038BE90", unit: "surface_load", n64: 0x8038be90, port: 0xa9ae50, size: 4, layout: 26, copy: true, constant: false },
     Var { name: "gStaticSurfacePartition", unit: "surface_load", n64: 0x8038be98, port: 0xa9c660, size: 6144, layout: 319, copy: false, constant: false },
     Var { name: "gDynamicSurfacePartition", unit: "surface_load", n64: 0x8038d698, port: 0xa9ae60, size: 6144, layout: 319, copy: true, constant: false },
+    Var { name: "sSurfaceNodePool", unit: "surface_load", n64: 0x8038ee98, port: 0xa9ae40, size: 4, layout: 320, copy: false, constant: false },
+    Var { name: "sSurfacePool", unit: "surface_load", n64: 0x8038ee9c, port: 0xa9ae44, size: 4, layout: 225, copy: false, constant: false },
+    Var { name: "sSurfacePoolSize", unit: "surface_load", n64: 0x8038eea0, port: 0xa9ae3c, size: 2, layout: 25, copy: false, constant: false },
     Var { name: "gRandomSeed16", unit: "behavior_script", n64: 0x8038eee0, port: 0xa9ac60, size: 2, layout: 25, copy: true, constant: false },
 ];
 
 /// N64 addresses of symbols the port does not have (or names differently).
 pub static N64_ONLY: &[(&str, u32)] = &[("sSurfacePool", 0x8038ee9c), ("sSurfaceNodePool", 0x8038ee98), ("sSurfacePoolSize", 0x8038eea0), ("sSegmentTable", 0x8033a090)];
 /// Port addresses of port-only symbols.
-pub static PORT_ONLY: &[(&str, u32)] = &[("sStaticSurfacePool", 0xa9ae40), ("sStaticSurfaceNodePool", 0xa9ae3c), ("sDynamicSurfacePool", 0xa9ae48), ("sDynamicSurfaceNodePool", 0xa9ae44), ("sWarpCheckpointActive", 0xa9ee18)];
+pub static PORT_ONLY: &[(&str, u32)] = &[("sWarpCheckpointActive", 0xa9ee18)];
 
 /// Named structs: (name, size, layout), for structs reached through pointers.
 pub static NAMED: &[(&str, u32, u16)] = &[
@@ -1209,12 +1213,13 @@ pub static NAMED: &[(&str, u32, u16)] = &[
     ("LinkedList", 8, 306),
     ("LoadedPreset", 8, 195),
     ("MacroPreset", 8, 195),
-    ("MainMenuSaveData", 32, 323),
+    ("MainMenuSaveData", 32, 324),
     ("MainPoolBlock", 12, 213),
     ("MainPoolState", 4, 214),
     ("MarioBodyState", 40, 101),
     ("MarioState", 200, 100),
-    ("MemoryPool", 112, 209),
+    ("MemoryBlock", 8, 47),
+    ("MemoryPool", 128, 209),
     ("ModeTransitionInfo", 72, 94),
     ("MovtexObject", 36, 218),
     ("MovtexQuad", 28, 219),
@@ -1241,7 +1246,7 @@ pub static NAMED: &[(&str, u32, u16)] = &[
     ("SLWalkingPenguinStep", 16, 46),
     ("SPTask", 80, 153),
     ("SaveBlockSignature", 4, 200),
-    ("SaveBuffer", 512, 324),
+    ("SaveBuffer", 512, 325),
     ("SaveFile", 56, 298),
     ("Shadow", 48, 300),
     ("Skybox", 16, 303),
@@ -18166,8 +18171,11 @@ pub static TARGETS: &[Target] = &[
     Target(0x8038be24, 0xa9ae04, 0x4, "sRegister"),
     Target(0x8038be28, 0xa9ad78, 0x4, "sCurrentCmd"),
     Target(0x8038be30, 0xa9ae1c, 0x20, "sFloorGeo"),
-    Target(0x8038be90, 0xa9ae4c, 0x4, "unused8038BE90"),
+    Target(0x8038be90, 0xa9ae50, 0x4, "unused8038BE90"),
     Target(0x8038be98, 0xa9c660, 0x1800, "gStaticSurfacePartition"),
     Target(0x8038d698, 0xa9ae60, 0x1800, "gDynamicSurfacePartition"),
+    Target(0x8038ee98, 0xa9ae40, 0x4, "sSurfaceNodePool"),
+    Target(0x8038ee9c, 0xa9ae44, 0x4, "sSurfacePool"),
+    Target(0x8038eea0, 0xa9ae3c, 0x2, "sSurfacePoolSize"),
     Target(0x8038eee0, 0xa9ac60, 0x2, "gRandomSeed16"),
 ];

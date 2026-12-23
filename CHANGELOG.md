@@ -3,6 +3,25 @@
 All three packages (Rust `sm64-binds`, Python `sm64-binds`, JavaScript
 `sm64-binds-frontend`) are released together at the same version.
 
+## 2.5.0
+
+Unifies the 2.3.1–2.3.4 portable-rendering and N64 accuracy fixes with the 2.4.0 JP 1.0 release,
+so both the US and Japanese 1.0 game builds carry every fix together.
+
+- **US and JP 1.0 game builds updated** (US headless `5e3b86e1`, visual `6dafbeca` — matching 2.3.4;
+  JP headless `57b74718`, visual `74184933`): both versions now run the N64 object/effects memory
+  pool allocator (2.3.3), the N64 splash spawn guard (2.3.3), and the N64 surface/node pools and
+  counters (2.3.4).
+- **Portable states (US and JP):** combines the 2.3.1–2.3.2 rendering fixes (preserving the live GL
+  renderer state across `load_state`, portable format v2 ghosts for stale pointers, source build-id
+  checks on load, and the modular `portable/` layout) with 2.4.0's JP builds (2 & 3) and
+  per-behavior `BHV_SLOTS` object-field classification.
+- **Mupen64 states (US and JP):** copies the N64 object memory pool and fixed-size surface/node
+  pools entry for entry on both ROM versions, keeping 2.4.0's `BHV_SLOTS` pointer-vs-number rule
+  and ROM version checks.
+- Regenerated all US and JP WASM payloads (XOR and zstd), precompiled x86-64 Linux `.wasmu`
+  modules, Mupen and portable tables, and the browser translator WASM (`portable_wasm.js`).
+
 ## 2.4.0
 
 ### Added
@@ -49,6 +68,83 @@ All three packages (Rust `sm64-binds`, Python `sm64-binds`, JavaScript
   dump, for one), as `load_mupen_state` does. It used to read the level and area with the US
   tables.
 - The US game and its WASM are unchanged.
+
+## 2.3.4
+
+**The game build changes** (build id 73f3e66d... -> 5e3b86e1..., the same build as 2.1.3; rendering build
+76691905... -> 6dafbeca...), so a state or replay from 2.3.3 is not interchangeable with this one where the
+differences below show. No API change.
+
+- Game fix, port vs N64: the surface pools. With `USE_SYSTEM_MALLOC` the port kept surfaces and surface nodes in
+  four unbounded alloc-only pools (static and dynamic). They are now the N64's two pools, arrays of the N64's sizes
+  (`sSurfaceNodePool`, 7000 nodes; `sSurfacePool`, 2300 surfaces), allocated in order from index 0 when an area
+  loads, dynamic entries after the static ones, so counts, indices and stale entries are the N64's. The arrays come
+  from malloc once, at the first level, and are never freed, so the game's variables keep their addresses in both
+  builds.
+- Game fix, port vs N64: `load_area_terrain` no longer calls `clear_dynamic_surfaces()` (a port addition, against
+  dangling pointers into freed pools). That reset the counters it had just zeroed to the previous area's
+  `gNumStaticSurfaces` / `gNumStaticSurfaceNodes`, so they grew with every area loaded (32,736 "static" nodes in BoB
+  late in the v0.2 cycle 1, where the N64 has 5,340), and emptied the dynamic partition.
+  As on the N64, the counters now start at 0 for every area, and after an area change the dynamic partition keeps
+  listing the old area's dynamic surfaces (their entries are still in the pools) until the next frame clears it, so
+  Mario's spawn `find_floor` sees what it sees on the N64. Found by comparing the counters with Mupen64Plus at
+  every poll: they differed at 35,370 of 35,405 polls of the v0.2 cycle 1 and now match at all of them.
+- Overflow: the N64 has no bounds check (`alloc_surface` / `alloc_surface_node`: "A bounds check! ... we, um...").
+  Nodes past 7000 are written over the surface pool's main pool block header and then over the surfaces (static
+  ones first); surfaces past 2300 into the free main pool, which the display list heap overwrites while the frame
+  is drawn, and past that into the memory after the main pool. The values written over surfaces are N64 pointers
+  and display lists, so this cannot be reproduced; the port gives the pools spare entries instead (4096 nodes, 1024
+  surfaces): what overflows works for the game logic as written, as on the N64 until something reads the
+  overwritten memory (the camera during the frame's drawing, or a corrupted static surface). Past the spare
+  entries the surface or node is left out (the counters still count, as on the N64). In vanilla play the pools
+  never fill: the fullest areas seen (TASes, SM64Coin cycles, in Mupen64Plus) peak at 2196 of 2300 surfaces (BBH)
+  and 5655 of 7000 nodes. Forced overflows (`gNumStaticSurfaces` or `gNumStaticSurfaceNodes` raised in BoB, in
+  Mupen64Plus and the port alike: up to 48 surfaces or 84 nodes past the pools) stay identical, Mario and the RNG,
+  for the rest of the cycle.
+- Mupen64 states: the surface and node pools are copied entry for entry (pointers into them translate by offset),
+  as are the four surface counters; the dynamic-block allocation the loader did is gone.
+- Portable states: every entry of the two pools is typed, stale ones too.
+- The WASM payloads, the precompiled module, the Mupen and portable-state tables (build ids, the surface_load
+  variables) and the browser translator were regenerated for the new build.
+
+## 2.3.3
+
+**The game build changes** (build id 897378b4... -> 73f3e66d..., the same build as 2.1.2), so a state or replay
+from 2.3.2 is not interchangeable with this one where the differences below show. No API change.
+
+- Game fix, port vs N64: `bhv_small_water_wave_loop` (water_objs.inc.c) and `bhv_object_bubble_loop`
+  (bubble.inc.c) guarded their splash spawns with `#ifdef USE_SYSTEM_MALLOC` (always defined here) instead of
+  `MALLOC_OBJECTS`, like `try_to_spawn_object`. With the object pool full the port spawned a splash (after evicting
+  one more unimportant object) that the N64 refuses, and the RNG and object list parted from there. Runs that
+  never fill the pool in water are unaffected.
+- Game fix, port vs N64: the object and effects memory pools (`gObjectMemoryPool`, 0x800 bytes;
+  `gEffectsMemoryPool`, 0x4000) had no limit with `USE_SYSTEM_MALLOC`. They now run the N64's allocator
+  (memory.c: first fit over the free list, 8-byte block headers, sizes rounded to 4, the same pool sizes), so every
+  allocation succeeds or fails, at the same offset, as on the N64. The Wiggler never frees its 4 chain segments:
+  on the N64 its 24th spawn in one level finds no room, and that Wiggler stays hidden and uninitialized (no body,
+  no star fight; it retries every frame), where the port kept spawning it. Chain chomps free theirs and are
+  unaffected unless the pool is full. The port-only goddard heap (size 0) keeps the unlimited allocator.
+  `struct MemoryPool` grows by the N64 fields (offsets instead of pointers, so states need no translation for them).
+- Mupen64 states: the object memory pool is copied block for block (free list included), so allocations after a
+  load succeed or fail as on the N64; chain segments are placed at the N64's offsets in it.
+- The WASM payloads, the precompiled module, the Mupen and portable-state tables (build ids; the `MemoryPool`
+  layout) and the browser translator were regenerated for the new build.
+
+## 2.3.2
+
+- **Fixed:** loading a portable state checks the build id it records: a state from another build
+  is refused instead of loaded with wrong function pointers. Every state 2.1.0–2.3.1 wrote loads.
+- Portable diagnostics: `Walked::bad_nodes` is filled; unresolved pointers in blocks are named
+  `block@<address>`. Exported bytes are unchanged.
+
+## 2.3.1
+
+- **Fixed:** loading a portable state across builds (headless → rendering) now renders and plays
+  like the original: no more black screen, missing/doubled Mario, corrupted object values, or crash
+  after a level change. Checked at 167 checkpoints and by a differential fuzz.
+- **Changed:** portable format v2 (copies memory that stale pointers still read; v1 still loads).
+- **Added:** `portable_check quick` and `portable_fuzz` for checking translations.
+- The game WASM is unchanged.
 
 ## 2.3.0
 

@@ -71,10 +71,10 @@ SOURCES = ["src/game", "src/engine", "src/menu", "src/buffers"]
 
 # Symbols only one side has, that the loader needs by name.
 N64_ONLY = ["sSurfacePool", "sSurfaceNodePool", "sSurfacePoolSize", "sSegmentTable"]
-PORT_ONLY = [("surface_load", "sStaticSurfacePool"), ("surface_load", "sStaticSurfaceNodePool"),
-             ("surface_load", "sDynamicSurfacePool"), ("surface_load", "sDynamicSurfaceNodePool"),
-             # For warping (warp_to_mupen_area): STROOP's JP map does not name it.
-             ("level_update", "sWarpCheckpointActive")]
+PORT_ONLY = [
+    # For warping (warp_to_mupen_area): STROOP's JP map does not name it.
+    ("level_update", "sWarpCheckpointActive"),
+]
 
 # Copied although their units are not.
 COPY_EXTRA = {"gObjParentGraphNode", "gAreaUpdateCounter"}
@@ -110,8 +110,7 @@ NO_COPY = {
     "gFrameBuffer0", "gFrameBuffer1", "gFrameBuffer2", "gZBuffer", "gPhysicalFrameBuffers", "gPhysicalZBuffer",
     "gGlobalTimer_unused", "sCurrFBNum", "gMarioAnimsData", "gDemoInputs",
     "gEnvironmentRegions", "gEnvironmentLevels", "gCCMEnteredSlide",
-    "sSurfacePool", "sSurfaceNodePool", "sSurfacePoolSize", "gSurfacesAllocated", "gSurfaceNodesAllocated",
-    "gNumStaticSurfaces", "gNumStaticSurfaceNodes", "gStaticSurfacePartition",
+    "sSurfacePool", "sSurfaceNodePool", "sSurfacePoolSize", "gStaticSurfacePartition",
     "gWarpTransition",
     # Hardware and profiling state, and heap pointers the port manages itself.
     "gObjectMemoryPool", "gControllerStatuses", "gControllerPads", "gGameVblankHandler", "gNumCalls",

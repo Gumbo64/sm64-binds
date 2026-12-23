@@ -78,8 +78,9 @@ export class PortableTranslator {
     }
 
     /** The build's constants: the allocator state's address (`gm`), where its
-     *  constant data ends (`dataStart`), the rendering build's texture cache and
-     *  the headless build's render walk cache (of the build's game version). */
+     *  constant data ends (`dataStart`), the rendering build's texture cache, its
+     *  renderer state (`renderer`, `rendererSize`: what a load keeps), and the
+     *  headless build's render walk cache (of the build's game version). */
     constants(build) {
         const x = this.x;
         return {
@@ -89,6 +90,8 @@ export class PortableTranslator {
             textureCacheSize: x.p_const(3, build),
             geoCacheGeneration: x.p_const(4, build),
             geoCacheCount: x.p_const(5, build),
+            renderer: x.p_const(6, build),
+            rendererSize: x.p_const(7, build),
         };
     }
 
@@ -167,8 +170,9 @@ export class PortableTranslator {
             patches.push({ addr: x.p_patch_addr(i), bytes: this._mem().slice(p, p + x.p_patch_len(i)) });
         }
         const untranslated = x.p_untranslated();
+        const ghostBytes = x.p_ghost_bytes();
         x.p_clear();
-        return { patches, stale, untranslated, allocated: need };
+        return { patches, stale, untranslated, allocated: need, ghostBytes };
     }
 }
 
@@ -188,6 +192,7 @@ export function portableInfo(bytes) {
         buildId: Array.from(bytes.subarray(16, 36), (b) => b.toString(16).padStart(2, "0")).join(""),
         variables: dv.getUint32(40, true),
         blocks: dv.getUint32(44, true),
+        ghosts: dv.getUint32(8, true) >= 2 ? dv.getUint32(48, true) : 0,
         size: bytes.length,
     };
 }
