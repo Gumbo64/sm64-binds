@@ -11,7 +11,8 @@ const exported = new Set(
 );
 
 test('index.js exports what apps driving the engine need', () => {
-  for (const name of ['Sm64VisualEngine', 'calculateFileHash', 'isRomCached', 'storeROM', 'updateWASMs', 'getROM', 'GamePad', 'detectRomVersion', 'getRomVersion']) {
+  for (const name of ['Sm64VisualEngine', 'Sm64HeadlessEngine', 'mupenInfo', 'isMupenStateBytes', 'mupenToPortable',
+    'calculateFileHash', 'isRomCached', 'storeROM', 'updateWASMs', 'getROM', 'GamePad', 'detectRomVersion', 'getRomVersion']) {
     assert.ok(exported.has(name), `${name} is not exported from index.js`);
   }
 });

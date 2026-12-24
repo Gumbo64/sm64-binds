@@ -9,7 +9,7 @@
 #define _LANGUAGE_C
 #endif
 #include <PR/gbi.h>
-
+#include "gfx_vis.h"
 #include "gfx_pc.h"
 #include "gfx_cc.h"
 #include "gfx_window_manager_api.h"
@@ -67,7 +67,7 @@ static struct {
     struct TextureHashmapNode *hashmap[1024];
     struct TextureHashmapNode pool[512];
     uint32_t pool_pos;
-} gfx_texture_cache;
+} gfx_texture_cache WEBGL_STORAGE;
 
 struct ColorCombiner {
     uint32_t cc_id;
@@ -75,8 +75,8 @@ struct ColorCombiner {
     uint8_t shader_input_mapping[2][4];
 };
 
-static struct ColorCombiner color_combiner_pool[64];
-static uint8_t color_combiner_pool_size;
+static WEBGL_STORAGE struct ColorCombiner color_combiner_pool[64];
+static WEBGL_STORAGE uint8_t color_combiner_pool_size;
 
 static struct RSP {
     float modelview_matrix_stack[11][4][4];
@@ -105,7 +105,7 @@ static struct RSP {
     uint8_t saved_tile;
     uint16_t saved_uls, saved_ult;
     int32_t saved_lrx, saved_lry, saved_ulx, saved_uly;
-} rsp;
+} rsp WEBGL_STORAGE;
 
 static struct RDP {
     const uint8_t *palette;
@@ -135,7 +135,7 @@ static struct RDP {
     bool viewport_or_scissor_changed;
     void *z_buf_address;
     void *color_image_address;
-} rdp;
+} rdp WEBGL_STORAGE;
 
 static struct RenderingState {
     bool depth_test;
@@ -145,15 +145,15 @@ static struct RenderingState {
     struct XYWidthHeight viewport, scissor;
     struct ShaderProgram *shader_program;
     struct TextureHashmapNode *textures[2];
-} rendering_state;
+} rendering_state WEBGL_STORAGE;
 
 struct GfxDimensions gfx_current_dimensions;
 
 static bool dropped_frame;
 
-static float buf_vbo[MAX_BUFFERED * (26 * 3)]; // 3 vertices in a triangle and 26 floats per vtx
-static size_t buf_vbo_len;
-static size_t buf_vbo_num_tris;
+static WEBGL_STORAGE float buf_vbo[MAX_BUFFERED * (26 * 3)]; // 3 vertices in a triangle and 26 floats per vtx
+static WEBGL_STORAGE size_t buf_vbo_len;
+static WEBGL_STORAGE size_t buf_vbo_num_tris;
 
 static struct GfxWindowManagerAPI *gfx_wapi;
 static struct GfxRenderingAPI *gfx_rapi;
@@ -237,7 +237,7 @@ static void gfx_generate_cc(struct ColorCombiner *comb, uint32_t cc_id) {
 }
 
 static struct ColorCombiner *gfx_lookup_or_create_color_combiner(uint32_t cc_id) {
-    static struct ColorCombiner *prev_combiner;
+    static WEBGL_STORAGE struct ColorCombiner *prev_combiner;
     if (prev_combiner != NULL && prev_combiner->cc_id == cc_id) {
         return prev_combiner;
     }
@@ -1361,12 +1361,39 @@ static inline void *seg_addr(uintptr_t w1) {
 #define C0(pos, width) ((cmd->words.w0 >> (pos)) & ((1U << width) - 1))
 #define C1(pos, width) ((cmd->words.w1 >> (pos)) & ((1U << width) - 1))
 
+#if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
+static void gfx_vis_barrier(uint32_t tag) {
+    // Use the interpreter's actual rolled projection, modelview, viewport
+    // and scissor. All passes share the game's framebuffer.
+    gfx_flush();
+    struct XYWidthHeight vp = rdp.viewport, sc = rdp.scissor;
+    gfx_rapi->set_viewport(vp.x, vp.y, vp.width, vp.height);
+    gfx_rapi->set_scissor(sc.x, sc.y, sc.width, sc.height);
+    rendering_state.viewport = vp;
+    rendering_state.scissor = sc;
+    gfx_rapi->unload_shader(rendering_state.shader_program);
+    gfx_vis_draw(tag, rsp.MP_matrix, gfx_adjust_x_for_aspect_ratio(1.0f), vp.width, vp.height);
+    gfx_rapi->set_depth_test(rendering_state.depth_test);
+    gfx_rapi->set_depth_mask(rendering_state.depth_mask);
+    gfx_rapi->set_zmode_decal(rendering_state.decal_mode);
+    gfx_rapi->set_use_alpha(rendering_state.alpha_blend);
+    if (rendering_state.shader_program) gfx_rapi->load_shader(rendering_state.shader_program);
+}
+#endif
+
 static void gfx_run_dl(Gfx* cmd) {
     int dummy = 0;
     for (;;) {
         uint32_t opcode = cmd->words.w0 >> 24;
         
         switch (opcode) {
+#if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
+            case G_NOOP:
+                if (sInVisPass && cmd->words.w1 >= VIS_WORLD && cmd->words.w1 <= VIS_DYNAMIC) {
+                    gfx_vis_barrier(cmd->words.w1);
+                }
+                break;
+#endif
             // RSP commands:
             case G_MTX:
 #ifdef F3DEX_GBI_2

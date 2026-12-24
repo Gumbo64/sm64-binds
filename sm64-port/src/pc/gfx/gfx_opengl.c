@@ -27,6 +27,7 @@
 
 #include "gfx_cc.h"
 #include "gfx_rendering_api.h"
+#include "gfx_vis.h"
 
 struct ShaderProgram {
     uint32_t shader_id;
@@ -42,12 +43,12 @@ struct ShaderProgram {
     GLint window_height_location;
 };
 
-static struct ShaderProgram shader_program_pool[64];
-static uint8_t shader_program_pool_size;
-static GLuint opengl_vbo;
+static WEBGL_STORAGE struct ShaderProgram shader_program_pool[64];
+static WEBGL_STORAGE uint8_t shader_program_pool_size;
+static WEBGL_STORAGE GLuint opengl_vbo;
 
-static uint32_t frame_count;
-static uint32_t current_height;
+static WEBGL_STORAGE uint32_t frame_count;
+static WEBGL_STORAGE uint32_t current_height;
 
 static bool gfx_opengl_z_is_from_0_to_1(void) {
     return false;
@@ -494,7 +495,13 @@ static void gfx_opengl_on_resize(void) {
 }
 
 static void gfx_opengl_start_frame(void) {
+#if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
+    // Keep alpha dither frozen across as many redraws as the viewer needs.
+    extern uint32_t gGlobalTimer;
+    frame_count = gGlobalTimer + !sInVisPass;
+#else
     frame_count++;
+#endif
 
     glDisable(GL_SCISSOR_TEST);
     glDepthMask(GL_TRUE); // Must be set to clear Z-buffer

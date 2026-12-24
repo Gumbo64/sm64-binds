@@ -20,6 +20,9 @@
 #include "segment_symbols.h"
 #include "rumble_init.h"
 #include <prevent_bss_reordering.h>
+#if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
+#include "pc/gfx/gfx_vis.h"
+#endif
 
 // First 3 controller slots
 struct Controller gControllers[3];
@@ -356,7 +359,11 @@ void render_init(void) {
 #ifdef USE_SYSTEM_MALLOC
 Gfx **alloc_next_dl(void) {
     u32 size = 1000;
-    Gfx *new_chunk = alloc_only_pool_alloc(gGfxAllocOnlyPool, size * sizeof(Gfx));
+    Gfx *new_chunk =
+#if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
+        sInVisPass ? sm64_vis_alloc(size * sizeof(Gfx)) :
+#endif
+        alloc_only_pool_alloc(gGfxAllocOnlyPool, size * sizeof(Gfx));
     gSPBranchList(gDisplayListHeadInChunk++, new_chunk);
     gDisplayListHeadInChunk = new_chunk;
     gDisplayListEndInChunk = new_chunk + size;

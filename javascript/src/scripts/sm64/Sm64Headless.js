@@ -9,7 +9,7 @@
 
 import { GamePad } from "./GamePad.js";
 import { GameState } from "./GameState.js";
-import { PortableTranslator, BUILD_HEADLESS, BUILD_HEADLESS_JP, buildVersion, portableInfo, wasmCodeId } from "./portable.js";
+import { PortableTranslator, BUILD_HEADLESS, BUILD_HEADLESS_JP, buildVersion, portableInfo, wasmCodeId, loadMupenState } from "./portable.js";
 
 // Offsets into `struct GameState` (GameState.js): the fields events are read from.
 const GS_NUM_STARS = 0;
@@ -17,6 +17,18 @@ const GS_COURSE = 48;
 const GS_AREA = 56;
 // `struct MarioState`: the action.
 const MARIO_ACTION = 12;
+
+/** Convert a .st for Sm64VisualEngine using an engine, .z64 bytes or the stored ROM. */
+export async function mupenToPortable(bytes, romOrEngine) {
+    let engine = romOrEngine;
+    if (!engine || engine instanceof ArrayBuffer || engine instanceof Uint8Array) {
+        const { getHeadlessWASM, headlessWasmForRom } = await import("../headlessWasm.js");
+        const wasm = romOrEngine ? await headlessWasmForRom(romOrEngine) : await getHeadlessWASM();
+        engine = await Sm64HeadlessEngine.create(wasm);
+    }
+    await engine.load_mupen_state(bytes);
+    return engine.export_portable_state();
+}
 
 const WASI = () => ({
     wasi_snapshot_preview1: {
@@ -107,6 +119,11 @@ export class Sm64HeadlessEngine {
     /** Mario's `action` (for comparing games). */
     mario_action() {
         return new DataView(this.memory.buffer).getUint32(this.x.get_mario_state() + MARIO_ACTION, true);
+    }
+
+    /** Load a Mupen .st and return its metadata. Pass warp:false if already in the area. */
+    load_mupen_state(bytes, options) {
+        return loadMupenState(this, bytes, options);
     }
 
     /** The game's state as a portable state. Throws where there is none (the intro's Mario head). */

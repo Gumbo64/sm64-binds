@@ -19,6 +19,10 @@
 #include "segments.h"
 #include "platform_info.h"
 
+#if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
+#include "pc/gfx/gfx_vis.h"
+#endif
+
 // round up to the next multiple
 #define ALIGN4(val) (((val) + 0x3) & ~0x3)
 #define ALIGN8(val) (((val) + 0x7) & ~0x7)
@@ -735,6 +739,10 @@ void *mem_pool_alloc(struct MemoryPool *pool, u32 size) {
     u32 itemSize;
     u32 i;
 
+#if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
+    // Text labels for a freshly translated portable frame.
+    if (sInVisPass) return sm64_vis_alloc(size);
+#endif
     if (pool->allocOnlyPool == NULL) {
         return fixed_pool_alloc(pool, size);
     }
@@ -765,6 +773,9 @@ void mem_pool_free(struct MemoryPool *pool, void *addr) {
     struct FreeListNode *node;
     s32 bin;
 
+#if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
+    if (sInVisPass) return;
+#endif
     if (pool->allocOnlyPool == NULL) {
         fixed_pool_free(pool, addr);
         return;
@@ -777,6 +788,9 @@ void mem_pool_free(struct MemoryPool *pool, void *addr) {
 }
 
 void *alloc_display_list(u32 size) {
+#if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
+    if (sInVisPass) return sm64_vis_alloc(size);
+#endif
     size = ALIGN8(size);
     return alloc_only_pool_alloc(gGfxAllocOnlyPool, size);
 }

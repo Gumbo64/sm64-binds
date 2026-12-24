@@ -93,6 +93,28 @@ for a complete Vite + React app.
 ISC. The game itself is © Nintendo; this package contains no ROM or game data.
 ### Save states
 
+Load an N64 Mupen64-rr, rr-lua or Mupen64Plus `.st` (gzip, LZ4 frame or
+uncompressed) entirely in the browser. Use the matching US or Japanese 1.0
+ROM with `storeROM` before conversion:
+
+```js
+import { mupenInfo, mupenToPortable } from "sm64-binds-frontend";
+
+const bytes = await file.arrayBuffer();
+const info = await mupenInfo(bytes); // format, version, romMd5, level, area, stars, coins
+visualEngine.load_portable_state(await mupenToPortable(bytes));
+```
+
+`await isMupenStateBytes(bytes)` checks the format without a ROM. `format` is
+`"mupen64-rr"` or `"mupen64plus"`; `version` is `"us"`, `"jp"` or `null` for
+an unknown ROM (inspection only). `await headless.load_mupen_state(bytes)`
+returns the metadata and restarts the engine to warp to the saved area. Pass
+`{ warp: false }` as the second argument to use an already matching area.
+`mupenToPortable(bytes, headless)` reuses that engine, or pass `.z64` bytes
+as the second argument in a browser to bypass ROM storage. No movie inputs are
+consumed, including when the state is saved during a level change. Translation
+requires a playable area with a warp entry; see `docs/mupen64-st.md` for limits.
+
 `Sm64VisualEngine` (all synchronous after `create`) has two kinds of state; see
 `docs/portable-state.md` for the formats and limits.
 

@@ -70,6 +70,12 @@ struct Skybox {
 
 struct Skybox sSkyBoxInfo[2];
 
+#if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
+#include "pc/gfx/gfx_vis.h"
+static WEBGL_STORAGE struct Skybox sVisSkybox[2];
+#define sSkyBoxInfo (sInVisPass ? sVisSkybox : sSkyBoxInfo)
+#endif
+
 typedef const u8 *const SkyboxTexture[80];
 
 extern SkyboxTexture bbh_skybox_ptrlist;
@@ -218,6 +224,14 @@ static s32 get_top_left_tile_idx(s8 player) {
     s32 tileCol = sSkyBoxInfo[player].scaledX / SKYBOX_TILE_WIDTH;
     s32 tileRow = (SKYBOX_HEIGHT - sSkyBoxInfo[player].scaledY) / SKYBOX_TILE_HEIGHT;
 
+#if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
+    // At a straight-down pitch or exactly on the yaw seam the last visible
+    // two tiles fit, but the third tile would index past the 80-entry map.
+    if (sInVisPass) {
+        if (tileRow > SKYBOX_ROWS - 3) tileRow = SKYBOX_ROWS - 3;
+        if (tileCol > SKYBOX_COLS - 3) tileCol = SKYBOX_COLS - 3;
+    }
+#endif
     return tileRow * SKYBOX_COLS + tileCol;
 }
 

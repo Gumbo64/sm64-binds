@@ -10,6 +10,15 @@ publish = false
 crate-type = ["cdylib"]
 path = "src/lib.rs"
 
+[dependencies]
+anyhow = "1"
+flate2 = "1.1"
+lz4_flex = "0.14"
+
+[features]
+fs = []
+mupen = []
+
 [profile.release]
 opt-level = "s"
 lto = true

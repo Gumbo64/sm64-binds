@@ -46,6 +46,104 @@ function base64ToBytes(b64) {
 }
 
 let translatorPromise = null;
+let mupenPromise = null;
+
+// Keep the N64 symbol tables and decompressors out of ordinary replay loads.
+// Parsing through applying is synchronous after the await: no two callers can
+// interleave operations on the module's scratch state.
+async function withMupen(input, use) {
+    mupenPromise ??= import("./pkg/mupen_wasm.js")
+        .then(({ MUPEN_WASM_BASE64 }) => WebAssembly.instantiate(base64ToBytes(MUPEN_WASM_BASE64), {}))
+        .then(({ instance }) => new PortableTranslator(instance));
+    const t = await mupenPromise;
+    const x = t.x;
+    const bytes = input instanceof ArrayBuffer ? new Uint8Array(input) : input;
+    if (!(bytes instanceof Uint8Array)) throw new TypeError("expected savestate bytes");
+    const ptr = t._put(bytes);
+    try {
+        if (x.m_parse(ptr, bytes.length) < 0) throw t._error();
+        const start = x.p_result_ptr();
+        const v = new DataView(x.memory.buffer, start);
+        const info = {
+            format: v.getInt32(0, true) ? "mupen64plus" : "mupen64-rr",
+            version: ["us", "jp"][v.getInt32(4, true)] ?? null,
+            romMd5: new TextDecoder().decode(t._mem().subarray(start + 24, start + x.p_result_len())),
+            level: v.getInt32(8, true),
+            area: v.getInt32(12, true),
+            stars: v.getInt32(16, true),
+            coins: v.getInt32(20, true),
+        };
+        return use(info, t);
+    } finally {
+        x.p_free(ptr, bytes.length);
+        x.p_clear();
+    }
+}
+
+/** Inspect a raw, gzip or LZ4 Mupen .st without a ROM. Unknown ROMs have version null. */
+export function mupenInfo(bytes) {
+    return withMupen(bytes, (info) => info);
+}
+
+/** Fully parse the file; gzip/LZ4 magic alone does not identify a savestate. */
+export async function isMupenStateBytes(bytes) {
+    try {
+        await mupenInfo(bytes);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+function warpToState(engine, t) {
+    const x = t.x;
+    const view = new DataView(x.memory.buffer, x.p_result_ptr());
+    const addresses = Array.from({ length: 5 }, (_, i) => view.getUint32(i * 4, true));
+    // A deterministic new file, through the intro into the castle grounds.
+    engine.restart();
+    for (let i = 0; i < 1600; i++) engine.x.step_game(i % 2 ? 0 : i < 300 ? 0x1000 : 0x8000, 0, 0);
+    for (;;) {
+        const game = new DataView(engine.memory.buffer);
+        const step = x.m_warp(...addresses.map((a) => game.getUint32(a, true)));
+        if (step < 0) throw t._error();
+        if (!step) return;
+        const out = new DataView(x.memory.buffer, x.p_result_ptr(), x.p_result_len());
+        for (let i = 0; i < out.byteLength;) {
+            const addr = out.getUint32(i, true);
+            const len = out.getUint8(i + 4);
+            i += 5;
+            new Uint8Array(game.buffer, addr, len).set(new Uint8Array(out.buffer, out.byteOffset + i, len));
+            i += len;
+        }
+        engine.x.step_game(0, 0, 0);
+    }
+}
+
+/** Headless adapter. Never step after translation: the next poll belongs to the movie. */
+export function loadMupenState(engine, bytes, { warp = true } = {}) {
+    return withMupen(bytes, (info, t) => {
+        if (!info.version) throw new Error(`unsupported ROM MD5 ${info.romMd5}`);
+        if (engine.version !== info.version) throw new Error(`state is ${info.version}, game is ${engine.version}`);
+        const x = t.x;
+        if (!/^[a-f0-9]{40}$/.test(engine.codeId)) throw new Error("invalid headless build ID");
+        const id = t._put(new TextEncoder().encode(engine.codeId));
+        const ready = x.m_prepare(id);
+        x.p_free(id, 40);
+        if (ready < 0) throw t._error();
+        if (warp) warpToState(engine, t);
+        const len = engine.translator.memoryLength(engine.memory.buffer, engine.build);
+        const game = new Uint8Array(engine.memory.buffer, 0, len);
+        const mem = t._put(game);
+        try {
+            const { dataStart } = engine.translator.constants(engine.build);
+            if (x.m_apply(mem, len, dataStart) < 0) throw t._error();
+            game.set(t._mem().subarray(mem, mem + len));
+            return info;
+        } finally {
+            x.p_free(mem, len);
+        }
+    });
+}
 
 /** The translator WASM: exports a game's state as a portable one, and works out
  *  what loading a portable state into a game's memory has to write. */

@@ -7,6 +7,7 @@ mod game_state;
 mod generator;
 mod memory;
 pub mod mupen;
+mod mupen_game;
 mod payload;
 pub mod portable;
 mod portable_game;
@@ -17,6 +18,7 @@ mod portable_game;
     target_env = "gnu"
 ))]
 mod precompiled;
+mod rom;
 mod save_state;
 mod sync;
 mod version;

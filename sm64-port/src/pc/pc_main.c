@@ -5,6 +5,11 @@
 #if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
 #include <emscripten.h>
 #include <emscripten/html5.h>
+#include <emscripten/stack.h>
+#include "engine/surface_load.h"
+#include "game/area.h"
+#include "gfx/gfx_vis.h"
+#include <math.h>
 #endif
 
 #include "sm64.h"
@@ -98,6 +103,54 @@ EMSCRIPTEN_KEEPALIVE int objects_ever_frozen(void) {
 #endif
 
 #include "game/game_init.h" // for gGlobalTimer
+
+#if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
+WEBGL_STORAGE int sInVisPass, sVisFreecamEnabled;
+WEBGL_STORAGE uint8_t sVisColMode, sVisColFlags, sVisHitboxes, sVisInfiniteDraw;
+WEBGL_STORAGE float sVisOpacity = 1.0f;
+static WEBGL_STORAGE uint8_t sVisOpacitySet;
+WEBGL_STORAGE float sFreecamPos[3], sFreecamFocus[3];
+WEBGL_STORAGE int16_t sFreecamRoll;
+
+// This pointer, unlike viewer options, belongs to the submitted game frame.
+// It is restored with the display list on raw seeks and null at portable boot.
+static Gfx *sSubmittedList;
+
+static int vis_has_terrain(void) {
+    // On unload and in terrainless menus the old partition heads can still
+    // point into the previous area's released surface pools.
+    return gCurrentArea && gCurrentArea->terrainData;
+}
+
+int vis_collision_enabled(void) {
+    return sVisColMode != VIS_NORMAL && sVisOpacity > 0.005f && vis_has_terrain();
+}
+
+int vis_enabled(void) {
+    return sVisFreecamEnabled || sVisInfiniteDraw || vis_collision_enabled() || sVisHitboxes
+           || vis_trail_enabled();
+}
+
+// The display-list interpreter has large temporary texture conversion arrays.
+// Give *both* paths their own stack so even dead bytes in the game's 64 KiB
+// stack are independent of which textures came into view. No snapshot copies.
+static WEBGL_STORAGE uint8_t sRenderStack[128 * 1024] __attribute__((aligned(16)));
+extern void _emscripten_stack_restore(uintptr_t sp);
+
+static void submit_frame(Gfx *commands, int visual) {
+    uintptr_t gameStack = emscripten_stack_get_current();
+    _emscripten_stack_restore((uintptr_t) (sRenderStack + sizeof(sRenderStack)));
+    if (visual) {
+        sInVisPass = 1;
+        sm64_vis_render_frame(commands);
+        sInVisPass = 0;
+    } else {
+        gfx_run(commands);
+    }
+    _emscripten_stack_restore(gameStack);
+}
+#endif
+
 void exec_display_list(struct SPTask *spTask) {
     if (!inited) {
         return;
@@ -107,7 +160,17 @@ void exec_display_list(struct SPTask *spTask) {
         return;
     }
 #endif
+#if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
+    // With USE_SYSTEM_MALLOC the one-command pool branches to the first
+    // chunk. Keep that chunk, never the pool, for paused presentation.
+    Gfx *commands = (Gfx *) spTask->task.t.data_ptr;
+    sSubmittedList = (Gfx *) commands->words.w1;
+    if (!vis_enabled()) {
+        submit_frame(commands, 0);
+    }
+#else
     gfx_run((Gfx *)spTask->task.t.data_ptr);
+#endif
 }
 
 // #define printf
@@ -136,6 +199,11 @@ void produce_one_frame(void) {
 #endif
     gfx_start_frame();
     game_loop_one_iteration();
+#if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
+    if (vis_enabled()) {
+        submit_frame(sSubmittedList, 1);
+    }
+#endif
     
     if (audio_enabled) {
         int samples_left = audio_api->buffered();
@@ -256,6 +324,81 @@ int main() {
 #include "game/level_update.h"
 #include "game/camera.h"
 
+#if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
+EMSCRIPTEN_KEEPALIVE void vis_set_infinite_draw(int enabled) {
+    sVisInfiniteDraw = enabled != 0;
+}
+
+EMSCRIPTEN_KEEPALIVE void vis_set_freecam(int enabled, float px, float py, float pz,
+                                         float fx, float fy, float fz, int roll) {
+    sVisFreecamEnabled = enabled && isfinite(px) && isfinite(py) && isfinite(pz)
+                                && isfinite(fx) && isfinite(fy) && isfinite(fz);
+    if (!sVisFreecamEnabled) return;
+    // mtxf_lookat needs a nonzero horizontal component, even looking down.
+    if (px == fx && pz == fz) fz -= 0.01f;
+    sFreecamPos[0] = px;
+    sFreecamPos[1] = py;
+    sFreecamPos[2] = pz;
+    sFreecamFocus[0] = fx;
+    sFreecamFocus[1] = fy;
+    sFreecamFocus[2] = fz;
+    sFreecamRoll = (s16) roll;
+}
+
+EMSCRIPTEN_KEEPALIVE void vis_set_options(int col_mode, int col_flags, int show_hitboxes) {
+    sVisColMode = col_mode == VIS_COLLISION || col_mode == VIS_OVERLAY ? col_mode : VIS_NORMAL;
+    sVisColFlags = col_flags & 15;
+    sVisHitboxes = show_hitboxes != 0;
+    // Legacy callers request a fixed overlay with mode 2. Once a slider
+    // supplies an opacity it takes precedence in both nonzero modes.
+    if (!sVisOpacitySet) sVisOpacity = sVisColMode == VIS_OVERLAY ? 108.0f / 255.0f : 1.0f;
+}
+
+EMSCRIPTEN_KEEPALIVE void vis_set_opacity(float alpha) {
+    sVisOpacity = fmaxf(0.0f, fminf(alpha, 1.0f));
+    sVisOpacitySet = 1;
+}
+
+EMSCRIPTEN_KEEPALIVE float vis_get_min_y(void) {
+    if (!vis_has_terrain()) return -11000.0f;
+    // lowerY includes the engine's collision margin. Read all three real
+    // vertices instead, independent of filters, camera and moving objects.
+    int minimum = INT16_MAX + 1;
+    for (int z = 0; z < NUM_CELLS; ++z) {
+        for (int x = 0; x < NUM_CELLS; ++x) {
+            const struct SurfaceNode *cell = gStaticSurfacePartition[z][x];
+            for (int kind = 0; kind < 3; ++kind) {
+                for (const struct SurfaceNode *n = cell[kind].next; n; n = n->next) {
+                    const struct Surface *s = n->surface;
+                    if (!s) continue;
+                    if (s->vertex1[1] < minimum) minimum = s->vertex1[1];
+                    if (s->vertex2[1] < minimum) minimum = s->vertex2[1];
+                    if (s->vertex3[1] < minimum) minimum = s->vertex3[1];
+                }
+            }
+        }
+    }
+    return minimum > INT16_MAX ? -11000.0f : fminf(minimum, -1000.0f);
+}
+
+EMSCRIPTEN_KEEPALIVE float *vis_get_lakitu_camera(void) {
+    static WEBGL_STORAGE float camera[7];
+    for (int i = 0; i < 3; ++i) {
+        camera[i] = gLakituState.pos[i];
+        camera[i + 3] = gLakituState.focus[i];
+    }
+    camera[6] = gLakituState.roll;
+    return camera;
+}
+
+EMSCRIPTEN_KEEPALIVE void vis_rerender(void) {
+    // Do not poll SDL, latch input, tick audio or enter the level script.
+    if (inited && !sInVisPass) {
+        submit_frame(sSubmittedList, 1);
+        gfx_end_frame();
+    }
+}
+#endif
 
 
 // #include "controller/controller.h"

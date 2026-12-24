@@ -72,7 +72,8 @@ window.vRestore = function () {
 };
 
 // The headless build in the page (what the viewer's worker runs), for render checks.
-import { Sm64HeadlessEngine } from '@fe/src/scripts/sm64/Sm64Headless.js';
+import { Sm64HeadlessEngine, mupenToPortable } from '@fe/src/scripts/sm64/Sm64Headless.js';
+window.mupenToPortable = mupenToPortable;
 import { getHeadlessWASM } from '@fe/src/scripts/headlessWasm.js';
 window.hInit = async function () {
   window.hengine = await Sm64HeadlessEngine.create(await getHeadlessWASM());

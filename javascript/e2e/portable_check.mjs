@@ -1,5 +1,7 @@
 // Cross-build validation of portable states (the rendering build's half).
 //
+//   env -u DISPLAY node portable_check.mjs mupen <rom> <movie.m64> <state.st>
+//       load the .st headlessly, transfer to the renderer and compare every movie frame
 //   env -u DISPLAY node portable_check.mjs record <rom> <movie.m64> <dir> <K> <frame>...
 //       plays the movie from the start; at each checkpoint saves v_<frame>.p (a portable
 //       state) and records the K frames after it (v_<frame>.json)
@@ -31,7 +33,7 @@ import { fileURLToPath } from 'url';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const [, , mode, rom, m64, ...rest] = process.argv;
 fs.mkdirSync(path.join(here, 'public'), { recursive: true });
-fs.copyFileSync(rom, path.join(here, 'public', 'rom.z64'));
+if (mode !== 'mupen') fs.copyFileSync(rom, path.join(here, 'public', 'rom.z64'));
 
 const buf = fs.readFileSync(m64);
 const n = buf.readUInt32LE(0x18);
@@ -53,6 +55,7 @@ await server.listen();
 const browser = await chromium.launch({ args: ['--no-sandbox', '--disable-dev-shm-usage', '--use-angle=swiftshader-webgl', '--enable-unsafe-swiftshader', '--enable-features=WebAssemblyUnlimitedSyncCompilation'] });
 const open = async () => {
   const page = await browser.newPage();
+  if (mode === 'mupen') await page.route('**/rom.z64', (route) => route.fulfill({ path: rom }));
   page.on('pageerror', (e) => console.log('pageerror', e.message));
   page.on('console', (m) => { if (m.type() === 'error') console.log('console', m.text().slice(0, 200)); });
   await page.goto('http://localhost:5231/');
@@ -65,7 +68,27 @@ const play = async (page, from, to) => {
 };
 
 try {
-  if (mode === 'record') {
+  if (mode === 'mupen') {
+    const page = await open();
+    await page.evaluate(() => window.hInit());
+    const result = await page.evaluate(async ({ state, pads }) => {
+      const h = window.hengine, v = window.engine;
+      const bytes = Uint8Array.from(atob(state), (c) => c.charCodeAt(0));
+      const info = await h.load_mupen_state(bytes);
+      // Exercise both ROM sources across the JP and US checks.
+      const rom = info.version === 'jp' ? await (await fetch('/rom.z64')).arrayBuffer() : undefined;
+      const load = v.load_portable_state(await window.mupenToPortable(bytes, rom));
+      for (let i = 0; i < pads.length; i += 3) {
+        h.step_flat(pads, i / 3);
+        window.vStep(pads.slice(i, i + 3));
+        const a = h.get_game_state(), b = v.get_game_state();
+        if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`diverged at input ${i / 3}: ${JSON.stringify({ a, b })}`);
+      }
+      return { info, load, frames: pads.length / 3, end: v.get_game_state() };
+    }, { state: fs.readFileSync(rest[0]).toString('base64'), pads });
+    console.log(result);
+    await page.close();
+  } else if (mode === 'record') {
     const [dir, k, ...frames] = rest;
     const K = Number(k);
     const page = await open();

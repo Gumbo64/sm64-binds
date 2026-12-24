@@ -13,6 +13,9 @@
 #include "area.h"
 #include "save_file.h"
 #include "print.h"
+#if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
+#include "pc/gfx/gfx_vis.h"
+#endif
 
 /* @file hud.c
  * This file implements HUD rendering and power meter animations.
@@ -228,6 +231,12 @@ void handle_power_meter_actions(s16 numHealthWedges) {
  */
 void render_hud_power_meter(void) {
     s16 shownHealthWedges = gHudDisplay.wedges;
+#if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
+    if (sInVisPass) {
+        if (sPowerMeterHUD.animation != POWER_METER_HIDDEN) render_dl_power_meter(shownHealthWedges);
+        return;
+    }
+#endif
 
     if (sPowerMeterHUD.animation != POWER_METER_HIDING) {
         handle_power_meter_actions(shownHealthWedges);
@@ -427,6 +436,9 @@ void render_hud(void) {
     hudDisplayFlags = gHudDisplay.flags;
 
     if (hudDisplayFlags == HUD_DISPLAY_NONE) {
+#if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
+        if (sInVisPass) return;
+#endif
         sPowerMeterHUD.animation = POWER_METER_HIDDEN;
         sPowerMeterStoredHealth = 8;
         sPowerMeterVisibleTimer = 0;

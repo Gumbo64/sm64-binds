@@ -1,6 +1,6 @@
 [package]
 name = "sm64-binds"
-version = "2.5.0"
+version = "2.6.0"
 edition = "2024"
 
 description = "Mario 64 using WASM. Requires a US or Japanese (1.0) .z64 ROM to work (8.00MB)"

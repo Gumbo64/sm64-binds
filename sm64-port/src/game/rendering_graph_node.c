@@ -14,6 +14,21 @@
 #include "shadow.h"
 #include "sm64.h"
 
+#if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
+#include <stdlib.h>
+#include <string.h>
+#include <emscripten/html5.h>
+#include "behavior_data.h"
+#include "hud.h"
+#include "level_geo.h"
+#include "level_table.h"
+#include "model_ids.h"
+#include "object_helpers.h"
+#include "pc/gfx/gfx_pc.h"
+#include "pc/gfx/gfx_vis.h"
+#include "skybox.h"
+#endif
+
 /**
  * This file contains the code that processes the scene graph for rendering.
  * The scene graph is responsible for drawing everything except the HUD / text boxes.
@@ -132,6 +147,168 @@ u16 gAreaUpdateCounter = 0;
 LookAt lookAt;
 #endif
 
+#if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
+// The authentic walk consumes throwMatrix and runs scripts which can move
+// held objects, animate paintings, allocate particles, etc. Keep references
+// to the outputs with the frame, including in raw seek checkpoints. They
+// live until select_gfx_pool on the next step. No script needs to tick twice.
+struct PresentedList {
+    const struct GraphNode *node;
+    struct GraphNodeObject *object;
+    Gfx *list;
+    s16 layer;
+};
+
+static struct {
+    Gfx *hud;
+    Mat4 *transforms[OBJECT_POOL_CAPACITY];
+    struct PresentedList generated[OBJECT_POOL_CAPACITY + 128];
+    int count;
+} sFrame;
+
+static void vis_record_list(const struct GraphNode *node, Gfx *list, s16 layer) {
+    if (sFrame.count < (int) ARRAY_COUNT(sFrame.generated)) {
+        sFrame.generated[sFrame.count++] = (struct PresentedList) {
+            node, gCurGraphNodeObject, list, layer
+        };
+    }
+}
+
+static const struct PresentedList *vis_frame_list(const struct GraphNode *node) {
+    for (int i = 0; i < sFrame.count; i++) {
+        const struct PresentedList *draw = &sFrame.generated[i];
+        if (draw->node == node && draw->object == gCurGraphNodeObject) return draw;
+    }
+    return NULL;
+}
+
+static WEBGL_STORAGE struct {
+    Gfx master[16384];
+    u8 arena[2 * 1024 * 1024];
+    u32 used;
+    Mat4 matrices[32];
+    Mtx *fixed[32];
+    Mtx *view;
+    Mat4 *objectTransform;
+    Gfx *particles;
+} sVisGfxPool;
+
+void *sm64_vis_alloc(u32 size) {
+    u32 offset = sVisGfxPool.used;
+    size = (size + 7) & ~7u;
+    if (size > sizeof(sVisGfxPool.arena) - offset) abort();
+    sVisGfxPool.used += size;
+    return sVisGfxPool.arena + offset;
+}
+
+// The real camera node retains its pointer into gMatStack across frames.
+#define gMatStack (sInVisPass ? sVisGfxPool.matrices : gMatStack)
+#define gMatStackFixed (sInVisPass ? sVisGfxPool.fixed : gMatStackFixed)
+
+static int vis_object_slot(struct Object *obj) {
+    uintptr_t offset = (uintptr_t) obj - (uintptr_t) gObjectPool;
+    return offset < sizeof(*obj) * OBJECT_POOL_CAPACITY ? (int) (offset / sizeof(*obj)) : -1;
+}
+
+// Only the viewer's scratch lists carry an owner. Keep the game's display
+// list nodes (including those in portable states) exactly as they were.
+struct VisDisplayList {
+    struct DisplayListNode node;
+    int slot;
+};
+
+static int vis_level_geometry(const struct Object *obj) {
+    // Terrain presets such as the castle spires are ordinary object nodes.
+    // Leave trees, doors and actors, even other static props, alone.
+    if (obj->behavior != bhvStaticObject || !obj->header.gfx.sharedChild) return FALSE;
+    for (int i = MODEL_LEVEL_GEOMETRY_03; i <= MODEL_LEVEL_GEOMETRY_16; ++i) {
+        if (gLoadedGraphNodes[i] == obj->header.gfx.sharedChild) return TRUE;
+    }
+    return FALSE;
+}
+
+static int vis_object_visible(const struct Object *obj, int slot) {
+    const int invisible = obj->header.gfx.node.flags & GRAPH_RENDER_INVISIBLE;
+    // Some graph nodes (e.g. mirror Mario) have no Object fields.
+    if (slot < 0) return !invisible;
+    if (!(obj->activeFlags & ACTIVE_FLAG_ACTIVE)) return FALSE;
+    const BehaviorScript *b = obj->behavior;
+    // MODEL_VCUTM_CHECKERBOARD_PLATFORM_SPAWNER has no geometry. Its model
+    // slot can still point into the previous course's freed scene graph.
+    // The platforms themselves are separate bhvCheckerboardPlatformSub objects.
+    if (gCurrLevelNum == LEVEL_VCUTM && b == bhvCheckerboardElevatorGroup) return FALSE;
+    if ((b == bhvHidden1up || b == bhvHidden1upInPole) && obj->oAction == 0) return FALSE;
+    if (b == bhvHiddenBlueCoin && obj->oAction != HIDDEN_BLUE_COIN_ACT_ACTIVE) return FALSE;
+    if (b == bhvHiddenObject && obj->oAction != 1) return FALSE;
+    if (b == bhvHoot && obj->oHootAvailability == HOOT_AVAIL_ASLEEP_IN_TREE) return FALSE;
+    if (!invisible) return TRUE;
+
+    // Whomp's Fortress also culls plants by Mario's height.
+    if (b == bhvPiranhaPlant && gCurrLevelNum == LEVEL_WF && gMarioObject
+        && gMarioObject->oPosY > 3400.0f && obj->oAction != PIRANHA_PLANT_ACT_WAIT_TO_RESPAWN) return TRUE;
+    // Only models hidden by set_object_visibility can ignore INVISIBLE.
+    // The same bit also controls flicker, sleeping and scripted reveals.
+    if (b == bhv1upSliding) return obj->oAction == 0;
+    if (b == bhvBlueCoinSliding) return obj->oAction == 0 || obj->oAction == 2;
+    if (b == bhvBlueCoinJumping) return obj->oAction == 2;
+    return b == bhv1Up || b == bhv1upWalking || b == bhv1upRunningAway
+        || b == bhv1upJumpOnApproach || b == bhvSmallBully || b == bhvBigBully
+        || b == bhvSmallChillBully || b == bhvBigChillBully || b == bhvButterfly || b == bhvBobombBuddy
+        || b == bhvBobombBuddyOpensCannon || b == bhvHoot || b == bhvJetStreamWaterRing
+        || b == bhvMantaRayWaterRing || b == bhvBowlingBall || b == bhvPitBowlingBall
+        || b == bhvBowserBomb || b == bhvSnowmansBottom;
+}
+
+static int vis_distance_culled(struct Object *obj) {
+    // The behavior interpreter clears GRAPH_RENDER_ACTIVE for far actors.
+    // load_object_collision_model does the same for meshes, without setting
+    // FAR_AWAY. A held model is already drawn through Mario's hand node.
+    if (vis_object_slot(obj) < 0 || !(obj->activeFlags & ACTIVE_FLAG_ACTIVE)) return FALSE;
+    if ((obj->oFlags & OBJ_FLAG_HOLDABLE) && obj->oHeldState == HELD_HELD) return FALSE;
+    if (obj->activeFlags & (ACTIVE_FLAG_FAR_AWAY | ACTIVE_FLAG_IN_DIFFERENT_ROOM)) return TRUE;
+    if (!obj->collisionData) return FALSE;
+    // Match load_object_collision_model's fallback for objects that never
+    // cache their distance. A nearby disabled model is hidden by gameplay.
+    f32 distance = obj->oDistanceToMario;
+    if (distance == 19000.0f && gMarioObject) distance = dist_between_objects(obj, gMarioObject);
+    return distance >= obj->oDrawingDistance;
+}
+
+static void vis_draw_tag(u32 tag) {
+    gSPMatrix(gDisplayListHead++, VIRTUAL_TO_PHYSICAL(sVisGfxPool.view),
+              G_MTX_MODELVIEW | G_MTX_LOAD | G_MTX_NOPUSH);
+    gDPNoOpTag(gDisplayListHead++, tag);
+}
+
+static void vis_draw_collision(struct GraphNodeMasterList *node) {
+    const u8 *owners = gfx_vis_collect();
+    // A Whomp's animated face can be in front of its own collision box.
+    // Keep the model's color, rebuild Z from the other solids, draw the
+    // dynamic hulls, then put the model depth back so feet and hands still
+    // occlude terrain. Only replay lists, never behavior or geo callbacks.
+    for (int pass = 0; owners && pass < 2; ++pass) {
+        vis_draw_tag(pass == 0 ? VIS_OCCLUDERS : VIS_DYNAMIC);
+        for (int layer = 0; layer < LAYER_TRANSPARENT; ++layer) {
+            struct DisplayListNode *list = node->listHeads[layer];
+            int first = TRUE;
+            for (; list; list = list->next) {
+                int slot = ((struct VisDisplayList *) list)->slot;
+                if ((slot >= 0 && owners[slot]) != pass) continue;
+                if (first) {
+                    gDPSetRenderMode(gDisplayListHead++, renderModeTable_1Cycle[1].modes[layer],
+                                     renderModeTable_2Cycle[1].modes[layer]);
+                    first = FALSE;
+                }
+                gSPMatrix(gDisplayListHead++, VIRTUAL_TO_PHYSICAL(list->transform),
+                          G_MTX_MODELVIEW | G_MTX_LOAD | G_MTX_NOPUSH);
+                gSPDisplayList(gDisplayListHead++, list->displayList);
+            }
+        }
+    }
+    vis_draw_tag(VIS_WORLD);
+}
+#endif
+
 /**
  * Process a master list node.
  */
@@ -156,6 +333,12 @@ static void geo_process_master_list_sub(struct GraphNodeMasterList *node) {
     }
 
     for (i = 0; i < GFX_NUM_MASTER_LISTS; i++) {
+#if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
+        if (sInVisPass && enableZBuffer && i == LAYER_TRANSPARENT && sVisGfxPool.view && sVisHitboxes
+            && !vis_collision_enabled()) {
+            vis_draw_tag(VIS_BOXES);
+        }
+#endif
         if ((currList = node->listHeads[i]) != NULL) {
             gDPSetRenderMode(gDisplayListHead++, modeList->modes[i], mode2List->modes[i]);
             while (currList != NULL) {
@@ -167,6 +350,18 @@ static void geo_process_master_list_sub(struct GraphNodeMasterList *node) {
         }
     }
     if (enableZBuffer != 0) {
+#if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
+        // Blend over the complete world, including decals and translucent
+        // meshes. HUD, dialog and transitions remain above the debug draws.
+        if (sInVisPass && sVisGfxPool.view) {
+            if (vis_collision_enabled()) {
+                vis_draw_collision(node);
+                if (sVisHitboxes) vis_draw_tag(VIS_BOXES);
+            }
+            if (vis_trail_enabled()) vis_draw_tag(VIS_TRAIL);
+            sVisGfxPool.view = NULL;
+        }
+#endif
         gDPPipeSync(gDisplayListHead++);
         gSPClearGeometryMode(gDisplayListHead++, G_ZBUFFER);
     }
@@ -340,13 +535,25 @@ static void geo_append_display_list(void *displayList, s16 layer) {
     if (!GEO_DRAW) {
         return;
     }
+#if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
+    if (sInVisPass && vis_replace_terrain() && gCurGraphNodeCamera
+        && !gCurGraphNodeObject && displayList != sVisGfxPool.particles) return;
+#endif
 
 #ifdef F3DEX_GBI_2
     gSPLookAt(gDisplayListHead++, &lookAt);
 #endif
     if (gCurGraphNodeMasterList != 0) {
-        struct DisplayListNode *listNode =
-            alloc_only_pool_alloc(gDisplayListHeap, sizeof(struct DisplayListNode));
+        struct DisplayListNode *listNode;
+#if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
+        if (sInVisPass) {
+            struct VisDisplayList *draw = sm64_vis_alloc(sizeof(*draw));
+            draw->slot = vis_object_slot(gCurGraphNodeHeldObject ? gCurGraphNodeHeldObject->objNode
+                                                                : (struct Object *) gCurGraphNodeObject);
+            listNode = &draw->node;
+        } else
+#endif
+        listNode = alloc_only_pool_alloc(gDisplayListHeap, sizeof(struct DisplayListNode));
 
         listNode->transform = gMatStackFixed[gMatStackIndex];
         listNode->displayList = displayList;
@@ -366,6 +573,13 @@ static void geo_append_display_list(void *displayList, s16 layer) {
 static void geo_process_master_list(struct GraphNodeMasterList *node) {
     s32 i;
     UNUSED s32 sp1C;
+#if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
+    if (sInVisPass) {
+        struct GraphNodeMasterList *scratch = sm64_vis_alloc(sizeof(*node));
+        *scratch = *node;
+        node = scratch;
+    }
+#endif
 
     if (gCurGraphNodeMasterList == NULL && node->node.children != NULL) {
         gCurGraphNodeMasterList = node;
@@ -409,6 +623,9 @@ static void geo_process_ortho_projection(struct GraphNodeOrthoProjection *node) 
  * Process a perspective projection node.
  */
 static void geo_process_perspective(struct GraphNodePerspective *node) {
+#if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
+    if (!sInVisPass)
+#endif
     if (node->fnNode.func != NULL) {
         node->fnNode.func(GEO_CONTEXT_RENDER, &node->fnNode.node, gMatStack[gMatStackIndex]);
     }
@@ -422,6 +639,13 @@ static void geo_process_perspective(struct GraphNodePerspective *node) {
         f32 aspect = (f32) gCurGraphNodeRoot->width / (f32) gCurGraphNodeRoot->height;
 #endif
 
+#if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
+        // The level stores a signed 16-bit distance. Only extend the local
+        // floating-point projection used by the viewer, never Lakitu's node.
+        if (sInVisPass && sVisInfiniteDraw) {
+            guPerspective(mtx, &perspNorm, node->fov, aspect, node->near, 250000.0f, 1.0f);
+        } else
+#endif
         guPerspective(mtx, &perspNorm, node->fov, aspect, node->near, node->far, 1.0f);
         gSPPerspNormalize(gDisplayListHead++, perspNorm);
 
@@ -440,7 +664,12 @@ static void geo_process_perspective(struct GraphNodePerspective *node) {
  * range of this node.
  */
 static void geo_process_level_of_detail(struct GraphNodeLevelOfDetail *node) {
-#ifndef TARGET_N64
+#if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
+    // The game walk always uses the port's full-detail range. Only the
+    // viewer's finite-distance pass uses the current camera's depth. Keep
+    // it in float so a distant freecam can't wrap around into a near LOD.
+    f32 distanceFromCam = sInVisPass && !sVisInfiniteDraw ? -gMatStack[gMatStackIndex][3][2] : 0.0f;
+#elif !defined(TARGET_N64)
     // We assume modern hardware is powerful enough to draw the most detailed variant
     // (and the fixed point matrix is not there when not drawing)
     s16 distanceFromCam = 0;
@@ -470,6 +699,20 @@ static void geo_process_switch(struct GraphNodeSwitchCase *node) {
     struct GraphNode *selectedChild = node->fnNode.node.children;
     s32 i;
 
+#if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
+    struct GraphNodeSwitchCase choice;
+    if (sInVisPass) {
+        // Coin, box and enemy models share switch nodes across all instances.
+        // Use this object's selector without writing the shared node or object.
+        if (node->fnNode.func == geo_switch_anim_state && gCurGraphNodeObject) {
+            struct Object *obj = gCurGraphNodeHeldObject ? gCurGraphNodeHeldObject->objNode
+                                                        : (struct Object *) gCurGraphNodeObject;
+            choice = *node;
+            choice.selectedCase = obj->oAnimState < choice.numCases ? obj->oAnimState : 0;
+            node = &choice;
+        }
+    } else
+#endif
     if (node->fnNode.func != NULL) {
         node->fnNode.func(GEO_CONTEXT_RENDER, &node->fnNode.node, gMatStack[gMatStackIndex]);
     }
@@ -489,6 +732,18 @@ static void geo_process_camera(struct GraphNodeCamera *node) {
     Mtx *rollMtx = alloc_display_list(sizeof(*rollMtx));
     Mtx *mtx = alloc_display_list(sizeof(*mtx));
 
+#if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
+    struct GraphNodeCamera visualCamera;
+    if (sInVisPass) {
+        visualCamera = *node;
+        node = &visualCamera;
+        if (sVisFreecamEnabled) {
+            node->roll = sFreecamRoll;
+            node->rollScreen = 0;
+        }
+        sVisGfxPool.view = mtx;
+    } else
+#endif
     if (node->fnNode.func != NULL) {
         node->fnNode.func(GEO_CONTEXT_RENDER, &node->fnNode.node, gMatStack[gMatStackIndex]);
     }
@@ -496,6 +751,11 @@ static void geo_process_camera(struct GraphNodeCamera *node) {
 
     gSPMatrix(gDisplayListHead++, VIRTUAL_TO_PHYSICAL(rollMtx), G_MTX_PROJECTION | G_MTX_MUL | G_MTX_NOPUSH);
 
+#if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
+    if (sInVisPass && sVisFreecamEnabled) {
+        mtxf_lookat(cameraTransform, sFreecamPos, sFreecamFocus, sFreecamRoll);
+    } else
+#endif
     mtxf_lookat(cameraTransform, node->pos, node->focus, node->roll);
     mtxf_mul(gMatStack[gMatStackIndex + 1], cameraTransform, gMatStack[gMatStackIndex]);
     gMatStackIndex++;
@@ -655,11 +915,28 @@ static void geo_process_display_list(struct GraphNodeDisplayList *node) {
  * the list is generated on the fly by a function.
  */
 static void geo_process_generated_list(struct GraphNodeGenerated *node) {
+#if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
+    if (sInVisPass) {
+        const struct PresentedList *draw = vis_frame_list(&node->fnNode.node);
+        if (draw) {
+            Gfx *list = draw->list;
+            if (node->fnNode.func == (GraphNodeFunc) geo_envfx_main) {
+                // geo_envfx_main prepends Lakitu's modelview. The master
+                // list already loads the new one before each display list.
+                sVisGfxPool.particles = ++list;
+            }
+            geo_append_display_list(list, draw->layer);
+        }
+    } else
+#endif
     if (node->fnNode.func != NULL) {
         Gfx *list = node->fnNode.func(GEO_CONTEXT_RENDER, &node->fnNode.node,
                                      (struct AllocOnlyPool *) gMatStack[gMatStackIndex]);
 
         if (list != NULL) {
+#if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
+            vis_record_list(&node->fnNode.node, list, node->fnNode.node.flags >> 8);
+#endif
             geo_append_display_list((void *) VIRTUAL_TO_PHYSICAL(list), node->fnNode.node.flags >> 8);
         }
     }
@@ -678,7 +955,15 @@ static void geo_process_background(struct GraphNodeBackground *node) {
 
     if (!GEO_DRAW) {
         // The background (the skybox, or a fill) only draws.
-    } else if (node->fnNode.func != NULL) {
+    }
+#if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
+    else if (sInVisPass && sVisFreecamEnabled && node->fnNode.func == (GraphNodeFunc) geo_skybox_main) {
+        list = create_skybox_facing_camera(0, node->background, 90,
+                sFreecamPos[0], sFreecamPos[1], sFreecamPos[2],
+                sFreecamFocus[0], sFreecamFocus[1], sFreecamFocus[2]);
+    }
+#endif
+    else if (node->fnNode.func != NULL) {
         list = node->fnNode.func(GEO_CONTEXT_RENDER, &node->fnNode.node,
                                  (struct AllocOnlyPool *) gMatStack[gMatStackIndex]);
     }
@@ -778,10 +1063,16 @@ static void geo_process_animated_part(struct GraphNodeAnimatedPart *node) {
 void geo_set_animation_globals(struct AnimInfo *node, s32 hasAnimation) {
     struct Animation *anim = node->curAnim;
 
+#if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
+    if (!sInVisPass) {
+#endif
     if (hasAnimation) {
         node->animFrame = geo_update_animation_frame(node, &node->animFrameAccelAssist);
     }
     node->animTimer = gAreaUpdateCounter;
+#if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
+    }
+#endif
     if (anim->flags & ANIM_FLAG_HOR_TRANS) {
         gCurAnimType = ANIM_TYPE_VERTICAL_TRANSLATION;
     } else if (anim->flags & ANIM_FLAG_VERT_TRANS) {
@@ -858,6 +1149,15 @@ static void geo_process_shadow(struct GraphNodeShadow *node) {
             }
         }
 
+#if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
+        // Creating a shadow calls find_floor and consumes a one-shot floor
+        // flag. Reproject only shadows submitted with the authentic frame.
+        const struct PresentedList *shadow = NULL;
+        if (sInVisPass) {
+            shadow = vis_frame_list(&node->node);
+            shadowList = shadow ? shadow->list : NULL;
+        } else
+#endif
         if (!GEO_DRAW) {
             // Building the shadow only draws, except that it starts with a
             // find_floor, which clears gFindFloorIncludeSurfaceIntangible.
@@ -878,6 +1178,13 @@ static void geo_process_shadow(struct GraphNodeShadow *node) {
             mtxf_mul(gMatStack[gMatStackIndex], mtxf, *gCurGraphNodeCamera->matrixPtr);
             mtxf_to_mtx(mtx, gMatStack[gMatStackIndex]);
             gMatStackFixed[gMatStackIndex] = mtx;
+#if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
+            s16 layer = gShadowAboveWaterOrLava == TRUE ? LAYER_ALPHA
+                      : gMarioOnIceOrCarpet == 1 ? LAYER_TRANSPARENT : LAYER_TRANSPARENT_DECAL;
+            if (shadow) layer = shadow->layer;
+            else vis_record_list(&node->node, shadowList, layer);
+            geo_append_display_list((void *) VIRTUAL_TO_PHYSICAL(shadowList), layer);
+#else
             if (gShadowAboveWaterOrLava == TRUE) {
                 geo_append_display_list((void *) VIRTUAL_TO_PHYSICAL(shadowList), 4);
             } else if (gMarioOnIceOrCarpet == 1) {
@@ -885,6 +1192,7 @@ static void geo_process_shadow(struct GraphNodeShadow *node) {
             } else {
                 geo_append_display_list((void *) VIRTUAL_TO_PHYSICAL(shadowList), 6);
             }
+#endif
             gMatStackIndex--;
         }
     }
@@ -1026,6 +1334,16 @@ static void geo_process_object(struct Object *node) {
             return;
         }
 #endif
+#if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
+        int slot = vis_object_slot(node);
+        int uncull = sInVisPass && sVisInfiniteDraw;
+        if (uncull && !vis_object_visible(node, slot)) return;
+        if (sInVisPass && slot >= 0 && vis_replace_terrain() && vis_level_geometry(node)) return;
+        if (!sInVisPass && slot >= 0) sFrame.transforms[slot] = node->header.gfx.throwMatrix;
+        if (sInVisPass && slot >= 0 && sFrame.transforms[slot]) {
+            mtxf_mul(gMatStack[gMatStackIndex + 1], *sFrame.transforms[slot], gMatStack[gMatStackIndex]);
+        } else
+#endif
         if (node->header.gfx.throwMatrix != NULL) {
             mtxf_mul(gMatStack[gMatStackIndex + 1], *node->header.gfx.throwMatrix,
                      gMatStack[gMatStackIndex]);
@@ -1039,10 +1357,18 @@ static void geo_process_object(struct Object *node) {
 
         mtxf_scale_vec3f(gMatStack[gMatStackIndex + 1], gMatStack[gMatStackIndex + 1],
                          node->header.gfx.scale);
+#if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
+        if (sInVisPass) {
+            sVisGfxPool.objectTransform = &gMatStack[++gMatStackIndex];
+        } else {
+#endif
         node->header.gfx.throwMatrix = &gMatStack[++gMatStackIndex];
         node->header.gfx.cameraToObject[0] = gMatStack[gMatStackIndex][3][0];
         node->header.gfx.cameraToObject[1] = gMatStack[gMatStackIndex][3][1];
         node->header.gfx.cameraToObject[2] = gMatStack[gMatStackIndex][3][2];
+#if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
+        }
+#endif
 
         // FIXME: correct types
         if (node->header.gfx.animInfo.curAnim != NULL) {
@@ -1058,13 +1384,25 @@ static void geo_process_object(struct Object *node) {
             return;
         }
 #endif
+#if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
+        if (uncull || obj_is_in_view(&node->header.gfx, gMatStack[gMatStackIndex])) {
+#else
         if (obj_is_in_view(&node->header.gfx, gMatStack[gMatStackIndex])) {
+#endif
             geo_set_fixed_mtx(geo_alloc_mtx());
             if (node->header.gfx.sharedChild != NULL) {
                 gCurGraphNodeObject = (struct GraphNodeObject *) node;
+#if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
+                if (sInVisPass) {
+                    geo_process_node_and_siblings(node->header.gfx.sharedChild);
+                } else {
+#endif
                 node->header.gfx.sharedChild->parent = &node->header.gfx.node;
                 geo_process_node_and_siblings(node->header.gfx.sharedChild);
                 node->header.gfx.sharedChild->parent = NULL;
+#if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
+                }
+#endif
                 gCurGraphNodeObject = NULL;
             }
             if (node->header.gfx.node.children != NULL) {
@@ -1074,6 +1412,9 @@ static void geo_process_object(struct Object *node) {
 
         gMatStackIndex--;
         gCurAnimType = ANIM_TYPE_NONE;
+#if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
+        if (!sInVisPass)
+#endif
         node->header.gfx.throwMatrix = NULL;
     }
 }
@@ -1084,6 +1425,11 @@ static void geo_process_object(struct Object *node) {
  * actual children are be processed. (in practice they are null though)
  */
 static void geo_process_object_parent(struct GraphNodeObjectParent *node) {
+#if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
+    if (sInVisPass) {
+        if (node->sharedChild) geo_process_node_and_siblings(node->sharedChild);
+    } else
+#endif
     if (node->sharedChild != NULL) {
         node->sharedChild->parent = (struct GraphNode *) node;
         geo_process_node_and_siblings(node->sharedChild);
@@ -1106,6 +1452,9 @@ void geo_process_held_object(struct GraphNodeHeldObject *node) {
     gSPLookAt(gDisplayListHead++, &lookAt);
 #endif
 
+#if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
+    if (!sInVisPass)
+#endif
     if (node->fnNode.func != NULL) {
         node->fnNode.func(GEO_CONTEXT_RENDER, &node->fnNode.node, gMatStack[gMatStackIndex]);
     }
@@ -1117,6 +1466,11 @@ void geo_process_held_object(struct GraphNodeHeldObject *node) {
         translation[2] = node->translation[2] / 4.0f;
 
         mtxf_translate(mat, translation);
+#if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
+        if (sInVisPass) {
+            mtxf_copy(gMatStack[gMatStackIndex + 1], *sVisGfxPool.objectTransform);
+        } else
+#endif
         mtxf_copy(gMatStack[gMatStackIndex + 1], *gCurGraphNodeObject->throwMatrix);
         gMatStack[gMatStackIndex + 1][3][0] = gMatStack[gMatStackIndex][3][0];
         gMatStack[gMatStackIndex + 1][3][1] = gMatStack[gMatStackIndex][3][1];
@@ -1124,6 +1478,9 @@ void geo_process_held_object(struct GraphNodeHeldObject *node) {
         mtxf_mul(gMatStack[gMatStackIndex + 1], mat, gMatStack[gMatStackIndex + 1]);
         mtxf_scale_vec3f(gMatStack[gMatStackIndex + 1], gMatStack[gMatStackIndex + 1],
                          node->objNode->header.gfx.scale);
+#if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
+        if (!sInVisPass)
+#endif
         if (node->fnNode.func != NULL) {
             node->fnNode.func(GEO_CONTEXT_HELD_OBJ, &node->fnNode.node,
                               (struct AllocOnlyPool *) gMatStack[gMatStackIndex + 1]);
@@ -1266,6 +1623,16 @@ void geo_process_node_and_siblings(struct GraphNode *firstNode) {
             }
         } else {
             if (curGraphNode->type == GRAPH_NODE_TYPE_OBJECT) {
+#if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
+                if (sInVisPass) {
+                    // SM64 also drops distant objects before the frustum test.
+                    struct Object *obj = (struct Object *) curGraphNode;
+                    if (sVisInfiniteDraw && vis_distance_culled(obj)) {
+                        geo_process_object(obj);
+                    }
+                    continue;
+                }
+#endif
                 ((struct GraphNodeObject *) curGraphNode)->throwMatrix = NULL;
             }
         }
@@ -1286,7 +1653,15 @@ void geo_process_root(struct GraphNodeRoot *node, Vp *b, Vp *c, s32 clearColor) 
         Vp *viewport = alloc_display_list(sizeof(*viewport));
 
 #ifdef USE_SYSTEM_MALLOC
+#if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
+        if (!sInVisPass) {
+            sFrame.count = 0;
+            memset(sFrame.transforms, 0, sizeof(sFrame.transforms));
+#endif
         gDisplayListHeap = alloc_only_pool_init_draw();
+#if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
+        }
+#endif
 #else
         gDisplayListHeap = alloc_only_pool_init(main_pool_available() - sizeof(struct AllocOnlyPool),
                                                 MEMORY_POOL_LEFT);
@@ -1324,6 +1699,85 @@ void geo_process_root(struct GraphNodeRoot *node, Vp *b, Vp *c, s32 clearColor) 
                                gDisplayListHeap->totalSpace - gDisplayListHeap->usedSpace);
 #endif
         }
+#if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
+        if (sInVisPass) return;
+        // Everything following the root is already in screen space, including
+        // dialogs, fades and the exact animated HUD. Reuse that tail verbatim.
+        sFrame.hud = gDisplayListHeadInChunk;
+#endif
         main_pool_free(gDisplayListHeap);
     }
 }
+
+#if defined(TARGET_WEB) && !defined(HEADLESS_VERSION)
+static void vis_portable_hud(void) {
+    // A portable state has no previous display list. Draw the current HUD
+    // with temporary labels, without calling the menu or transition handlers.
+    extern struct TextLabel *sTextLabels[52];
+    extern s16 sTextLabelsCount;
+    struct TextLabel *saved[ARRAY_COUNT(sTextLabels)];
+    s16 count = sTextLabelsCount;
+    memcpy(saved, sTextLabels, sizeof(saved));
+    sTextLabelsCount = 0;
+    render_hud();
+    render_text_labels();
+    memcpy(sTextLabels, saved, sizeof(saved));
+    sTextLabelsCount = count;
+}
+
+static void vis_build_scene(struct GraphNodeRoot *root, Gfx *hud) {
+    // Preserve the render walk's animation cursor. No pool, camera or
+    // object is swapped and the viewer never queries collision physics.
+    struct GeoAnimState anim = { gCurAnimType, gCurAnimEnabled, gCurrAnimFrame,
+                                 gCurAnimTranslationMultiplier, gCurrAnimAttribute, gCurAnimData };
+    struct GeoAnimState held = gGeoTempState;
+    LookAt savedLookAt = lookAt;
+    s16 stackIndex = gMatStackIndex;
+    Gfx *head = gDisplayListHeadInChunk, *end = gDisplayListEndInChunk;
+
+    sVisGfxPool.used = 0;
+    sVisGfxPool.view = NULL;
+    sVisGfxPool.particles = NULL;
+    gDisplayListHeadInChunk = sVisGfxPool.master;
+    gDisplayListEndInChunk = sVisGfxPool.master + ARRAY_COUNT(sVisGfxPool.master);
+    init_rcp();
+    geo_process_root(root, NULL, NULL, 0);
+    if (hud) {
+        gSPBranchList(gDisplayListHead++, hud);
+    } else {
+        vis_portable_hud();
+        gSPEndDisplayList(gDisplayListHead++);
+    }
+
+    gDisplayListHeadInChunk = head;
+    gDisplayListEndInChunk = end;
+    gMatStackIndex = stackIndex;
+    lookAt = savedLookAt;
+    gGeoTempState = held;
+    gCurAnimType = anim.type;
+    gCurAnimEnabled = anim.enabled;
+    gCurrAnimFrame = anim.frame;
+    gCurAnimTranslationMultiplier = anim.translationMultiplier;
+    gCurrAnimAttribute = anim.attribute;
+    gCurAnimData = anim.data;
+}
+
+void sm64_vis_render_frame(Gfx *original) {
+    Gfx *commands = original;
+    struct GfxDimensions saved = gfx_current_dimensions;
+    // A paused resize may precede the next SDL event poll.
+    int w, h;
+    if (emscripten_webgl_get_drawing_buffer_size(emscripten_webgl_get_current_context(), &w, &h)
+            == EMSCRIPTEN_RESULT_SUCCESS && w > 0 && h > 0) {
+        gfx_current_dimensions = (struct GfxDimensions) { w, h, (float) w / h };
+    }
+    if (gCurrentArea && gCurrentArea->camera && gCurrentArea->unk04 && !gWarpTransition.pauseRendering
+        && (!original || vis_enabled())) {
+        vis_build_scene(gCurrentArea->unk04, original ? sFrame.hud : NULL);
+        commands = sVisGfxPool.master;
+    }
+    // Menus, the title sequence and full-screen transitions have no world.
+    if (commands) gfx_run(commands);
+    gfx_current_dimensions = saved;
+}
+#endif

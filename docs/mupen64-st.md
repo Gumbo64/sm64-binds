@@ -15,7 +15,16 @@ println!("{report}");
 States of the US and of the Japanese 1.0 ROM are supported, each loaded into
 a game of its own version (told apart by the ROM MD5 the state stores:
 `MupenState::rom_version`). A state of the other version is refused; one of
-an unknown ROM loads into a US game as US, with a note in the report.
+an unknown ROM loads into a US game as US in Rust, with a note in the report.
+
+In [JavaScript](../javascript/README.md#save-states), `await mupenInfo(bytes)`
+inspects a state without the ROM. `await mupenToPortable(bytes, romBytes)`
+converts it in the browser for `visualEngine.load_portable_state`. Unknown
+ROMs are inspection-only. The browser uses the same Rust parser, warp and
+translator, compiled separately from the ordinary portable-state module by
+`python3 maketools/portable_wasm.py`. The warp prepares the **source** area:
+if the save is mid-`CHANGE_LEVEL`, restoring `sCurrPlayMode`, `sWarpDest`
+and the timer leaves the pending level change for the movie's own inputs.
 
 - Code: `rust/src/sm64/mupen/`.
   - `st.rs`: the parser.
@@ -28,7 +37,9 @@ an unknown ROM loads into a US game as US, with a note in the report.
   which are inferred from the US map where an object's section has the same
   size in both, a rule every symbol both maps name agrees with).
 - Check tool: `rust/examples/mupen_check.rs`.
-- Tests: `rust/tests/mupen.rs`, plus unit tests in `st.rs`.
+- Tests: `rust/tests/mupen.rs`, unit tests in `st.rs`, `javascript/test/mupen.test.js`
+  (`SM64_MUPEN_FIXTURES` points to the directory of `.st`/`.m64` pairs), and
+  `javascript/e2e/portable_check.mjs mupen` for headless/renderer lockstep.
 
 ## 1. File formats
 

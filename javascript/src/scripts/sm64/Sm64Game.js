@@ -116,6 +116,58 @@ class Sm64VisualEngine {
         return this.game._set_audio_enabled(truth);
     }
 
+    vis_set_freecam(enabled, px, py, pz, fx, fy, fz, roll = 0) {
+        this.game._vis_set_freecam(+enabled, px, py, pz, fx, fy, fz, roll);
+    }
+
+    vis_set_options(colMode, colFlags = 15, showHitboxes = false) {
+        this.game._vis_set_options(colMode, colFlags, +showHitboxes);
+    }
+
+    vis_set_infinite_draw(enabled) {
+        this.game._vis_set_infinite_draw(enabled ? 1 : 0);
+    }
+
+    /**
+     * Upload [x, y, z, forwardVel] samples. A currentIdx of -1 draws the
+     * entire trail as history. Later samples otherwise form the preview.
+     */
+    vis_set_trail(enabled, flatFloat32Points, currentIdx = -1) {
+        let count = 0;
+        if (enabled && flatFloat32Points?.length) {
+            // Reuse the view until WASM memory grows and detaches its buffer.
+            if (this._trailBuffer?.buffer !== this.memory.buffer) {
+                this._trailBuffer = new Float32Array(this.memory.buffer,
+                    this.game._vis_get_trail_buffer(), 4 * this.game._vis_get_trail_capacity());
+            }
+            const length = Math.min(flatFloat32Points.length, this._trailBuffer.length);
+            count = Math.floor(length / 4);
+            this._trailBuffer.set(flatFloat32Points.length === count * 4
+                ? flatFloat32Points : flatFloat32Points.subarray(0, count * 4));
+        }
+        this.game._vis_set_trail(enabled ? 1 : 0, count,
+            Number.isInteger(currentIdx) && currentIdx >= 0 && currentIdx < count ? currentIdx : -1);
+    }
+
+    /** Set collision opacity from 0 (textured) to 1 (replace terrain). */
+    vis_set_opacity(alpha) {
+        this.game._vis_set_opacity(alpha);
+    }
+
+    /** Lowest live static vertex Y, capped at -1000. Empty levels return -11000. */
+    vis_get_min_y() {
+        return this.game._vis_get_min_y();
+    }
+
+    /** Copy Lakitu's position, focus and roll from the renderer's scratch buffer. */
+    vis_get_lakitu_camera() {
+        return Array.from(new Float32Array(this.memory.buffer, this.game._vis_get_lakitu_camera(), 7));
+    }
+
+    vis_rerender() {
+        this.game._vis_rerender();
+    }
+
     // --- save states --------------------------------------------------------
 
     _translator() {

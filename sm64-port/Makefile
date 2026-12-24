@@ -334,6 +334,9 @@ include Makefile.split
 # Source code files
 LEVEL_C_FILES     := $(wildcard levels/*/leveldata.c) $(wildcard levels/*/script.c) $(wildcard levels/*/geo.c)
 C_FILES           := $(foreach dir,$(SRC_DIRS),$(wildcard $(dir)/*.c)) $(LEVEL_C_FILES)
+ifneq ($(TARGET_WEB):$(filter 1,$(HEADLESS_VERSION)),1:)
+  C_FILES := $(filter-out src/pc/gfx/gfx_vis_debug.c,$(C_FILES))
+endif
 CXX_FILES         := $(foreach dir,$(SRC_DIRS),$(wildcard $(dir)/*.cpp))
 S_FILES           := $(foreach dir,$(SRC_DIRS),$(wildcard $(dir)/*.s))
 ULTRA_C_FILES     := $(foreach dir,$(ULTRA_SRC_DIRS),$(wildcard $(dir)/*.c))
@@ -508,7 +511,12 @@ endif
 ifeq ($(TARGET_WEB),1)
 
   PLATFORM_CFLAGS  := -DTARGET_WEB -fPIC
-  PLATFORM_LDFLAGS := -lm -no-pie -sALLOW_MEMORY_GROWTH=1 -Wl,-Map=$(BUILD_DIR)/sm64.map -gsource-map --source-map-base http://localhost:3000/ -sEXPORTED_FUNCTIONS=_main_func,_step_game,_get_controller_pad,_get_game_state,_get_mario_state,_set_audio_enabled
+  WEB_EXPORTS := _main_func,_step_game,_get_controller_pad,_get_game_state,_get_mario_state,_set_audio_enabled
+  ifneq ($(HEADLESS_VERSION),1)
+    WEB_EXPORTS := $(WEB_EXPORTS),_vis_set_freecam,_vis_set_options,_vis_set_opacity,_vis_get_min_y,_vis_get_lakitu_camera,_vis_rerender
+    WEB_EXPORTS := $(WEB_EXPORTS),_vis_set_infinite_draw,_vis_get_trail_buffer,_vis_get_trail_capacity,_vis_set_trail
+  endif
+  PLATFORM_LDFLAGS := -lm -no-pie -sALLOW_MEMORY_GROWTH=1 -Wl,-Map=$(BUILD_DIR)/sm64.map -gsource-map --source-map-base http://localhost:3000/ -sEXPORTED_FUNCTIONS=$(WEB_EXPORTS)
   ifeq ($(HEADLESS_VERSION), 1)
     PLATFORM_LDFLAGS += -sPURE_WASI=1 -sINITIAL_HEAP=3MB -Wl,-Map=$(BUILD_DIR)/sm64.map
   else

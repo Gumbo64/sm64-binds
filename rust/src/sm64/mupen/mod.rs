@@ -4,7 +4,7 @@
 //! own tables (`set.rs`).
 
 mod layout;
-mod load;
+pub(crate) mod load;
 mod set;
 mod st;
 #[rustfmt::skip]

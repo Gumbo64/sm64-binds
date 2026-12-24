@@ -3,6 +3,16 @@
 All three packages (Rust `sm64-binds`, Python `sm64-binds`, JavaScript
 `sm64-binds-frontend`) are released together at the same version.
 
+## 2.6.0
+
+- **Browser Mupen64 save states:** load US and JP 1.0 `.st` files from Mupen64-rr,
+  rr-lua and Mupen64Plus directly in the browser. Use `load_mupen_state` on the
+  headless engine or `mupenToPortable` to load a state in the visual engine.
+- **Native browser visualization:** the visual engine's `vis_*` controls add freecam,
+  collision geometry with adjustable opacity, object hitboxes, a speed-colored
+  trail and infinite draw distance. `vis_rerender()` redraws a paused frame
+  without advancing the simulation.
+
 ## 2.5.0
 
 Unifies the 2.3.1–2.3.4 portable-rendering and N64 accuracy fixes with the 2.4.0 JP 1.0 release,

@@ -20,9 +20,8 @@ use super::layout::{Counts, convert};
 use super::set::Tables;
 use super::translate::Translator;
 use crate::portable::SlotUse;
-use crate::sm64::SM64Game;
 
-/// What [`SM64Game::load_mupen_state`] did.
+/// What [`crate::SM64Game::load_mupen_state`] did.
 #[derive(Debug, Clone, Default)]
 pub struct MupenLoadReport {
     pub level: i16,
@@ -140,7 +139,7 @@ const OBJ_RESPAWN_INFO: u32 = 0x25C;
 impl MupenState {
     /// The tables for the state's game version: JP for a state of the JP
     /// ROM, US otherwise.
-    pub(super) fn tables(&self) -> &'static Tables {
+    pub(crate) fn tables(&self) -> &'static Tables {
         super::set::for_version(self.rom_version().unwrap_or(RomVersion::Us))
     }
 
@@ -182,324 +181,324 @@ impl MupenState {
     }
 }
 
-impl SM64Game {
-    /// Loads the game state of a Mupen64 savestate into this game, which
-    /// must be the same game version as the state's ROM (US or JP).
-    ///
-    /// This game must already be in the state's level and area (play or
-    /// replay to it first): the level's geometry, collision and spawn lists
-    /// stay this game's own, and everything that changes while playing is
-    /// copied over (Mario, objects, camera, save file, HUD, timers, RNG, ...).
-    /// Fails, without changing anything, if the state is from another level
-    /// or area, is from the other game version, or this game is not the
-    /// build the tables were made for.
-    /// [`MupenLoadReport`] says what could not be translated.
-    pub fn load_mupen_state(&mut self, st: &MupenState) -> Result<MupenLoadReport> {
-        let mut report = MupenLoadReport::default();
-        if let Some(note) = self.check_mupen_rom(st)? {
-            report.notes.push(note);
-        }
-        let t = st.tables();
-        let id: String = self.build_id.iter().map(|b| format!("{b:02x}")).collect();
-        if id != t.build_id {
-            bail!(
-                "Mupen state tables are for build {}, this game is build {id}",
-                t.build_id
-            );
-        }
-        let snap: Vec<u8> = self.with_memory(|m| m.to_vec());
-        let (Some(level), Some(area)) = (st.level(), st.area()) else {
-            bail!("state has no level/area");
-        };
-        let port_level = port_int(t, &snap, "gCurrLevelNum").unwrap_or(-1) as i16;
-        let port_area = port_int(t, &snap, "gCurrAreaIndex").unwrap_or(-1) as i16;
-        if (level, area) != (port_level, port_area) {
-            bail!(
-                "the state is in level {level} area {area}, this game is in level {port_level} area {port_area}: \
-                 bring the game to the same area first"
-            );
-        }
-        report.level = level;
-        report.area = area;
-
-        let mut tr = Translator::new(st, n64_only(t, "sSegmentTable"), Some(&snap));
-        learn_behaviors(&mut tr, &snap);
-        let level_copies = learn_tables(&mut tr, st, &snap, &mut report);
-        let surfaces = learn_surfaces(&mut tr, st, &snap, &mut report);
-        let object_pool = learn_object_pool(&mut tr, st, &snap, &mut report);
-        let object_heap = learn_objects(
-            &mut tr,
-            st,
-            &snap,
-            &mut report,
-            object_pool.as_ref().map(|p| p.space),
+/// Translate against the original image, committing writes only after validation.
+pub(crate) fn apply(
+    st: &MupenState,
+    version: RomVersion,
+    id: &str,
+    read_only: std::ops::Range<usize>,
+    mem: &mut [u8],
+) -> Result<MupenLoadReport> {
+    let mut report = MupenLoadReport::default();
+    if let Some(note) = check_mupen_rom(version, st)? {
+        report.notes.push(note);
+    }
+    let t = st.tables();
+    if id != t.build_id {
+        bail!(
+            "Mupen state tables are for build {}, this game is build {id}",
+            t.build_id
         );
-        let paintings = learn_paintings(&mut tr, st, &snap, level);
-        report.pairs_learned = tr.pair_count();
+    }
+    let snap: &[u8] = mem;
+    let (Some(level), Some(area)) = (st.level(), st.area()) else {
+        bail!("state has no level/area");
+    };
+    let port_level = port_int(t, snap, "gCurrLevelNum").unwrap_or(-1) as i16;
+    let port_area = port_int(t, snap, "gCurrAreaIndex").unwrap_or(-1) as i16;
+    if (level, area) != (port_level, port_area) {
+        bail!(
+            "the state is in level {level} area {area}, this game is in level {port_level} area {port_area}: \
+                 bring the game to the same area first"
+        );
+    }
+    report.level = level;
+    report.area = area;
 
-        // The variables.
-        let mut writes: Vec<(u32, Vec<u8>)> = Vec::new();
-        let mut counts = Counts::default();
-        for v in t.vars.iter().filter(|v| v.copy) {
-            let (Some(src), Some(dst)) = (
-                st.bytes(v.n64, v.size as usize),
-                snap.get(v.port as usize..(v.port + v.size) as usize),
-            ) else {
+    let mut tr = Translator::new(st, n64_only(t, "sSegmentTable"), Some(snap));
+    learn_behaviors(&mut tr, snap);
+    let level_copies = learn_tables(&mut tr, st, snap, &mut report);
+    let surfaces = learn_surfaces(&mut tr, st, snap, &mut report);
+    let object_pool = learn_object_pool(&mut tr, st, snap, &mut report);
+    let object_heap = learn_objects(
+        &mut tr,
+        st,
+        snap,
+        &mut report,
+        object_pool.as_ref().map(|p| p.space),
+    );
+    let paintings = learn_paintings(&mut tr, st, snap, level);
+    report.pairs_learned = tr.pair_count();
+
+    // The variables.
+    let mut writes: Vec<(u32, Vec<u8>)> = Vec::new();
+    let mut counts = Counts::default();
+    for v in t.vars.iter().filter(|v| v.copy) {
+        let (Some(src), Some(dst)) = (
+            st.bytes(v.n64, v.size as usize),
+            snap.get(v.port as usize..(v.port + v.size) as usize),
+        ) else {
+            continue;
+        };
+        let mut out = dst.to_vec();
+        convert(v.layout, src, &mut out, v.n64, &mut tr, &mut counts);
+        writes.push((v.port, out));
+        report.vars_copied += 1;
+    }
+
+    fix_s16_fields(st, &mut writes, &tr);
+
+    if let (Some((nb, pb, count)), Some((size, layout))) = (report.envfx, t.named("EnvFxParticle"))
+    {
+        for k in 0..count {
+            heap_struct(
+                &mut writes,
+                &mut tr,
+                &mut counts,
+                st,
+                snap,
+                nb + k * size,
+                pb + k * size,
+                size,
+                layout,
+            );
+        }
+    }
+
+    // Respawn flags in the spawn lists and macro object lists, of every
+    // area (they decide what spawns when an area is entered again).
+    for &(n, p, size, unit) in &level_copies {
+        if read_only.contains(&(p as usize)) {
+            continue;
+        }
+        if let Some(src) = st.bytes(n, size as usize) {
+            let out: Vec<u8> = src
+                .chunks_exact(unit)
+                .flat_map(|h| h.iter().rev().copied())
+                .collect();
+            writes.push((p, out));
+        }
+    }
+
+    // The level's paintings (their ripple state is level data).
+    if let Some((size, layout)) = t.named("Painting") {
+        for &(n, p) in &paintings {
+            heap_struct(
+                &mut writes,
+                &mut tr,
+                &mut counts,
+                st,
+                snap,
+                n,
+                p,
+                size,
+                layout,
+            );
+        }
+    }
+
+    // The object memory pool as the N64 has it (where its blocks are, which
+    // are free), then what objects allocated in it (chain segments).
+    if let Some(pool) = object_pool {
+        writes.extend(pool.writes);
+    }
+    if let Some((size, layout)) = t.named("ChainSegment") {
+        for &(n, p, len) in &object_heap {
+            debug_assert_eq!(len, size);
+            heap_struct(
+                &mut writes,
+                &mut tr,
+                &mut counts,
+                st,
+                snap,
+                n,
+                p,
+                size,
+                layout,
+            );
+        }
+    }
+
+    // The camera, which the area allocates.
+    if let (Some(gc), Some((size, layout))) = (t.var("gCamera"), t.named("Camera")) {
+        let (n, p) = (st.u32(gc.n64).unwrap_or(0), p32(snap, gc.port));
+        if n != 0 && p != 0 {
+            heap_struct(
+                &mut writes,
+                &mut tr,
+                &mut counts,
+                st,
+                snap,
+                n,
+                p,
+                size,
+                layout,
+            );
+        }
+    }
+
+    // The surface and node pools, entry for entry: the static ones are
+    // compared, the rest (this frame's dynamic ones, and stale entries,
+    // which the dynamic partition can still list after an area change)
+    // are written.
+    if let Some(s) = &surfaces {
+        for (kind, n64, port, capacity, live, statics) in [
+            (
+                "Surface",
+                s.n64_surfaces,
+                s.port_surfaces,
+                SURFACE_POOL_SIZE,
+                s.surfaces,
+                s.static_surfaces,
+            ),
+            (
+                "SurfaceNode",
+                s.n64_nodes,
+                s.port_nodes,
+                SURFACE_NODE_POOL_SIZE,
+                s.nodes,
+                s.static_nodes,
+            ),
+        ] {
+            let Some((size, layout)) = t.named(kind) else {
                 continue;
             };
-            let mut out = dst.to_vec();
-            convert(v.layout, src, &mut out, v.n64, &mut tr, &mut counts);
-            writes.push((v.port, out));
-            report.vars_copied += 1;
-        }
-
-        fix_s16_fields(st, &mut writes, &tr);
-
-        if let (Some((nb, pb, count)), Some((size, layout))) =
-            (report.envfx, t.named("EnvFxParticle"))
-        {
-            for k in 0..count {
-                heap_struct(
-                    &mut writes,
-                    &mut tr,
-                    &mut counts,
-                    st,
-                    &snap,
-                    nb + k * size,
-                    pb + k * size,
-                    size,
-                    layout,
-                );
-            }
-        }
-
-        // Respawn flags in the spawn lists and macro object lists, of every
-        // area (they decide what spawns when an area is entered again).
-        let read_only = self.read_only_memory();
-        for &(n, p, size, unit) in &level_copies {
-            if read_only.contains(&(p as usize)) {
-                continue;
-            }
-            if let Some(src) = st.bytes(n, size as usize) {
-                let out: Vec<u8> = src
-                    .chunks_exact(unit)
-                    .flat_map(|h| h.iter().rev().copied())
-                    .collect();
-                writes.push((p, out));
-            }
-        }
-
-        // The level's paintings (their ripple state is level data).
-        if let Some((size, layout)) = t.named("Painting") {
-            for &(n, p) in &paintings {
-                heap_struct(
-                    &mut writes,
-                    &mut tr,
-                    &mut counts,
-                    st,
-                    &snap,
-                    n,
-                    p,
-                    size,
-                    layout,
-                );
-            }
-        }
-
-        // The object memory pool as the N64 has it (where its blocks are, which
-        // are free), then what objects allocated in it (chain segments).
-        if let Some(pool) = object_pool {
-            writes.extend(pool.writes);
-        }
-        if let Some((size, layout)) = t.named("ChainSegment") {
-            for &(n, p, len) in &object_heap {
-                debug_assert_eq!(len, size);
-                heap_struct(
-                    &mut writes,
-                    &mut tr,
-                    &mut counts,
-                    st,
-                    &snap,
-                    n,
-                    p,
-                    size,
-                    layout,
-                );
-            }
-        }
-
-        // The camera, which the area allocates.
-        if let (Some(gc), Some((size, layout))) = (t.var("gCamera"), t.named("Camera")) {
-            let (n, p) = (st.u32(gc.n64).unwrap_or(0), p32(&snap, gc.port));
-            if n != 0 && p != 0 {
-                heap_struct(
-                    &mut writes,
-                    &mut tr,
-                    &mut counts,
-                    st,
-                    &snap,
-                    n,
-                    p,
-                    size,
-                    layout,
-                );
-            }
-        }
-
-        // The surface and node pools, entry for entry: the static ones are
-        // compared, the rest (this frame's dynamic ones, and stale entries,
-        // which the dynamic partition can still list after an area change)
-        // are written.
-        if let Some(s) = &surfaces {
-            for (kind, n64, port, capacity, live, statics) in [
-                (
-                    "Surface",
-                    s.n64_surfaces,
-                    s.port_surfaces,
-                    SURFACE_POOL_SIZE,
-                    s.surfaces,
-                    s.static_surfaces,
-                ),
-                (
-                    "SurfaceNode",
-                    s.n64_nodes,
-                    s.port_nodes,
-                    SURFACE_NODE_POOL_SIZE,
-                    s.nodes,
-                    s.static_nodes,
-                ),
-            ] {
-                let Some((size, layout)) = t.named(kind) else {
+            let mut stale = Counts::default();
+            for i in 0..capacity {
+                let (n, p) = (n64 + i * size, port + i * size);
+                if i < statics {
+                    let mut out = snap[p as usize..(p + size) as usize].to_vec();
+                    let mut c = Counts::default();
+                    convert(
+                        layout,
+                        st.bytes(n, size as usize).unwrap_or(&[]),
+                        &mut out,
+                        n,
+                        &mut tr,
+                        &mut c,
+                    );
+                    if kind == "Surface" && out != snap[p as usize..(p + size) as usize] {
+                        report.static_surfaces.2 += 1;
+                    }
                     continue;
-                };
-                let mut stale = Counts::default();
-                for i in 0..capacity {
-                    let (n, p) = (n64 + i * size, port + i * size);
-                    if i < statics {
-                        let mut out = snap[p as usize..(p + size) as usize].to_vec();
-                        let mut c = Counts::default();
-                        convert(
-                            layout,
-                            st.bytes(n, size as usize).unwrap_or(&[]),
-                            &mut out,
-                            n,
-                            &mut tr,
-                            &mut c,
-                        );
-                        if kind == "Surface" && out != snap[p as usize..(p + size) as usize] {
-                            report.static_surfaces.2 += 1;
-                        }
-                        continue;
-                    }
-                    // Stale entries (past the counter) may hold anything: their
-                    // pointers are not counted.
-                    let c = if i < live { &mut counts } else { &mut stale };
-                    heap_struct(&mut writes, &mut tr, c, st, &snap, n, p, size, layout);
-                    if kind == "Surface" && i < live {
-                        report.dynamic_surfaces.1 += 1;
-                    }
+                }
+                // Stale entries (past the counter) may hold anything: their
+                // pointers are not counted.
+                let c = if i < live { &mut counts } else { &mut stale };
+                heap_struct(&mut writes, &mut tr, c, st, snap, n, p, size, layout);
+                if kind == "Surface" && i < live {
+                    report.dynamic_surfaces.1 += 1;
                 }
             }
         }
+    }
 
-        report.pointers = counts.pointers;
-        report.pointers_kept = counts.kept;
-        report.kept = tr
-            .failures
-            .iter()
-            .take(400)
-            .map(|(&at, &v)| (describe(t, at), at, v))
-            .collect();
+    report.pointers = counts.pointers;
+    report.pointers_kept = counts.kept;
+    report.kept = tr
+        .failures
+        .iter()
+        .take(400)
+        .map(|(&at, &v)| (describe(t, at), at, v))
+        .collect();
 
-        // Everything was computed from the snapshot; now write.
-        let (ptr, len) = self.mem_mut();
-        // SAFETY: linear memory is `len` bytes at `ptr` while self is
-        // borrowed mutably; nothing else touches it meanwhile.
-        let mem = unsafe { std::slice::from_raw_parts_mut(ptr, len) };
-        for (addr, bytes) in &writes {
-            let a = *addr as usize;
-            if let Some(dst) = mem.get_mut(a..a + bytes.len()) {
-                dst.copy_from_slice(bytes);
-            }
+    for (addr, bytes) in &writes {
+        let a = *addr as usize;
+        if let Some(dst) = mem.get_mut(a..a + bytes.len()) {
+            dst.copy_from_slice(bytes);
         }
-        fix_mario_animation(st, mem, &mut report);
-        Ok(report)
+    }
+    fix_mario_animation(st, mem, &mut report);
+    Ok(report)
+}
+
+/// Whether a state of `st`'s ROM can go into this game: one of the other
+/// version's ROM never can; one of an unknown ROM (a hack, a byte-swapped
+/// dump) only into a US game, read as US (the returned note says so), as
+/// the JP tables are only for JP states.
+pub(crate) fn check_mupen_rom(version: RomVersion, st: &MupenState) -> Result<Option<String>> {
+    match st.rom_version() {
+        Some(v) if v != version => bail!(
+            "the state is from the {v} ROM (MD5 {}), this game is {version}",
+            st.rom_md5
+        ),
+        Some(_) => Ok(None),
+        None if version == RomVersion::Us => Ok(Some(format!(
+            "state is for ROM MD5 {}, not the US ROM",
+            st.rom_md5
+        ))),
+        None => bail!(
+            "the state is for ROM MD5 {}, not the {version} ROM ({})",
+            st.rom_md5,
+            version.rom_md5()
+        ),
     }
 }
 
-impl SM64Game {
-    /// Whether a state of `st`'s ROM can go into this game: one of the other
-    /// version's ROM never can; one of an unknown ROM (a hack, a byte-swapped
-    /// dump) only into a US game, read as US (the returned note says so), as
-    /// the JP tables are only for JP states.
-    fn check_mupen_rom(&self, st: &MupenState) -> Result<Option<String>> {
-        let version = self.get_version();
-        match st.rom_version() {
-            Some(v) if v != version => bail!(
-                "the state is from the {v} ROM (MD5 {}), this game is {version}",
-                st.rom_md5
-            ),
-            Some(_) => Ok(None),
-            None if version == RomVersion::Us => Ok(Some(format!(
-                "state is for ROM MD5 {}, not the US ROM",
-                st.rom_md5
-            ))),
-            None => bail!(
-                "the state is for ROM MD5 {}, not the {version} ROM ({})",
-                st.rom_md5,
-                version.rom_md5()
-            ),
-        }
-    }
+/// Only five words of game memory need to cross the JS/WASM boundary per frame.
+pub(crate) fn status_addresses(st: &MupenState) -> [u32; 5] {
+    let addr = |name| st.tables().var(name).unwrap().port;
+    [
+        addr("gCurrLevelNum"),
+        addr("gCurrAreaIndex"),
+        addr("sCurrPlayMode"),
+        addr("gMarioStates") + 12,
+        addr("sTransitionUpdate"),
+    ]
+}
 
-    /// Brings this game to the level and area of `st`, so that
-    /// [`SM64Game::load_mupen_state`] can load it, by starting the warp the
-    /// game itself would use (a level change to one of the area's warp
-    /// nodes, as a checkpoint so no act select interrupts it) and playing
-    /// with no input until the area has loaded. The game must be playing a
-    /// level (past the file select); if it is in the middle of a transition
-    /// (a fade, an area change) it plays on with no input until that ends.
-    /// Returns the frames played: 0 if the game was already there.
-    pub fn warp_to_mupen_area(&mut self, st: &MupenState, max_frames: u32) -> Result<u32> {
-        self.check_mupen_rom(st)?;
-        let t = super::set::for_version(self.get_version());
+pub(crate) fn status(st: &MupenState, mem: &[u8]) -> [u32; 5] {
+    status_addresses(st).map(|a| p32(mem, a))
+}
+
+#[derive(Default)]
+pub(crate) struct Warp {
+    waited: u32,
+    frames: u32,
+}
+pub(crate) enum WarpStep {
+    Done(u32),
+    Wait,
+    Start(Vec<(u32, Vec<u8>)>),
+}
+impl Warp {
+    pub(crate) fn next(
+        &mut self,
+        st: &MupenState,
+        [l, a, mode, action, transition]: [u32; 5],
+        max_frames: u32,
+    ) -> Result<WarpStep> {
+        let (l, a, mode) = (l as i16, a as i16, mode as i16);
         let (Some(level), Some(area)) = (st.level(), st.area()) else {
             bail!("state has no level/area");
         };
-        let here = |g: &SM64Game| {
-            g.with_memory(|m| {
-                (
-                    port_int(t, m, "gCurrLevelNum").unwrap_or(-1) as i16,
-                    port_int(t, m, "gCurrAreaIndex").unwrap_or(-1) as i16,
-                    port_int(t, m, "sCurrPlayMode").unwrap_or(-1),
-                    p32(m, t.var("gMarioStates").map_or(0, |v| v.port) + 0x0C),
-                )
-            })
-        };
-        let transition = |g: &SM64Game| {
-            g.with_memory(|m| p32(m, t.var("sTransitionUpdate").map_or(0, |v| v.port)))
-        };
-        if here(self).0 == level && here(self).1 == area {
-            return Ok(0);
+        let total = self.waited + self.frames;
+        if (l, a) == (level, area) && (total == 0 || (mode == 0 && action != 0)) {
+            return Ok(WarpStep::Done(total));
         }
-        // Mid-transition (an area change, a fade): play on until it ends.
-        let mut waited = 0;
-        loop {
-            let (l, a, mode, action) = here(self);
-            if (l, a) == (level, area) && mode == 0 && action != 0 {
-                return Ok(waited);
+        if self.frames > 0 {
+            if self.frames >= max_frames {
+                bail!(
+                    "the warp to level {level} area {area} did not finish in {max_frames} frames"
+                );
             }
-            if l > 1 && mode == 0 && action != 0 && transition(self) == 0 {
-                break;
-            }
-            if waited >= max_frames || l <= 1 {
+            self.frames += 1;
+            return Ok(WarpStep::Wait);
+        }
+        if l <= 1 || mode != 0 || action == 0 || transition != 0 {
+            if self.waited >= max_frames || l <= 1 {
                 bail!(
                     "the game must be playing a level to warp (it is in level {l}, play mode {mode})"
                 );
             }
-            self.step_game(crate::GamePad::default())?;
-            waited += 1;
+            self.waited += 1;
+            return Ok(WarpStep::Wait);
         }
+        if !(2..=38).contains(&level) || !(1..=7).contains(&area) {
+            bail!("invalid warp to level {level} area {area}");
+        }
+        self.frames = 1;
+        let t = st.tables();
         // A warp node of the destination area, from the state's own list
         // (node 0x0A, the usual entry, if it has one).
         let areas = t
@@ -509,7 +508,7 @@ impl SM64Game {
         let mut ids = Vec::new();
         while node != 0 && ids.len() < 256 {
             ids.push(st.u8(node).unwrap_or(0));
-            node = st.u32(node + 8).unwrap_or(0);
+            node = st.u32(node.wrapping_add(8)).unwrap_or(0);
         }
         let Some(&first) = ids.first() else {
             bail!("the state's area has no warp nodes to arrive at");
@@ -539,28 +538,16 @@ impl SM64Game {
             // leaves for sWarpDest's level (play_mode_change_level).
             ("sCurrPlayMode", 4i16.to_le_bytes().to_vec()),
         ];
-        {
-            let (ptr, len) = self.mem_mut();
-            // SAFETY: as in load_mupen_state.
-            let mem = unsafe { std::slice::from_raw_parts_mut(ptr, len) };
-            for (name, bytes) in writes {
-                let port = t
-                    .var(name)
-                    .map(|v| v.port)
-                    .or_else(|| t.port_only(name))
-                    .ok_or_else(|| anyhow::anyhow!("no {name} in the tables"))?
-                    as usize;
-                mem[port..port + bytes.len()].copy_from_slice(&bytes);
-            }
+        let mut patches = Vec::new();
+        for (name, bytes) in writes {
+            let addr = t
+                .var(name)
+                .map(|v| v.port)
+                .or_else(|| t.port_only(name))
+                .ok_or_else(|| anyhow::anyhow!("no {name} in the tables"))?;
+            patches.push((addr, bytes));
         }
-        for frame in 1..=max_frames {
-            self.step_game(crate::GamePad::default())?;
-            let (l, a, mode, action) = here(self);
-            if (l, a) == (level, area) && mode == 0 && action != 0 {
-                return Ok(waited + frame);
-            }
-        }
-        bail!("the warp to level {level} area {area} did not finish in {max_frames} frames")
+        Ok(WarpStep::Start(patches))
     }
 }
 

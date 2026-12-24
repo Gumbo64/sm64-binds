@@ -103,6 +103,11 @@ def parse_map(path, tag):
         m = sect.match(line)
         if m:
             obj = m.group(4).replace("build/" + tag + "/", "")
+            # Cached SDK libraries can live at different absolute EM_CACHE
+            # paths when rebuilding only the visual WASM. Match the actual
+            # sysroot library and archive member across the two linker maps.
+            if "/sysroot/lib/" in obj:
+                obj = "sysroot/lib/" + obj.rsplit("/sysroot/lib/", 1)[1]
             cur = (obj, m.group(5))
             if m.group(1) != "-":
                 secs[cur] = (int(m.group(1), 16), int(m.group(3), 16))
