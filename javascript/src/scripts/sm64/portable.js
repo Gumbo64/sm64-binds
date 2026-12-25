@@ -138,6 +138,21 @@ export function loadMupenState(engine, bytes, { warp = true } = {}) {
             const { dataStart } = engine.translator.constants(engine.build);
             if (x.m_apply(mem, len, dataStart) < 0) throw t._error();
             game.set(t._mem().subarray(mem, mem + len));
+            // warpToState() enters the target level with an active WARP_TRANSITION_FADE_FROM_STAR
+            // wipe; gWarpTransition is in NO_COPY, so clear the synthetic warp fade unless active.
+            if (warp) {
+                const tr = engine.build === BUILD_HEADLESS_JP
+                    ? [0xa9e480, 0xb501fd, 0xb50202]
+                    : engine.build === BUILD_HEADLESS
+                        ? [0xb09740, 0xbbd4bd, 0xbbd4c2]
+                        : null;
+                if (tr && tr[2] + 4 <= game.length) {
+                    game[tr[0]] = 0; // gWarpTransition.isActive = FALSE
+                    game[tr[0] + 3] = 0; // gWarpTransition.pauseRendering = FALSE
+                    game.fill(0, tr[1], tr[1] + 4); // sTransitionColorFadeCount
+                    game.fill(0, tr[2], tr[2] + 4); // sTransitionTextureFadeCount
+                }
+            }
             return info;
         } finally {
             x.p_free(mem, len);
